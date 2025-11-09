@@ -200,6 +200,14 @@ unsafe fn register_commands(interp: *mut Tcl_Interp) {
     
     Tcl_CreateObjCommand(
         interp,
+        b"ratatui::poll_event\0".as_ptr() as *const c_char,
+        Some(poll_event_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
         b"ratatui::chart\0".as_ptr() as *const c_char,
         Some(chart_cmd),
         ptr::null_mut(),
@@ -1465,22 +1473,95 @@ extern "C" fn poll_mouse_cmd(
             0
         };
         
-        // Poll for events with timeout
+        // Keep polling until we find a mouse event or timeout
+        let start = std::time::Instant::now();
+        let timeout_duration = Duration::from_millis(timeout_ms);
+        
+        loop {
+            let elapsed = start.elapsed();
+            if elapsed >= timeout_duration {
+                // Timeout - return empty
+                set_tcl_result_string(interp, "");
+                return TCL_OK as c_int;
+            }
+            
+            let remaining = timeout_duration - elapsed;
+            let poll_time = if remaining.as_millis() > 10 {
+                Duration::from_millis(10) // Poll in small chunks
+            } else {
+                remaining
+            };
+            
+            if event::poll(poll_time).unwrap_or(false) {
+                match read_event() {
+                    Ok(Event::Mouse(mouse_event)) => {
+                        let mouse_str = format_mouse_event(&mouse_event);
+                        if !mouse_str.is_empty() {
+                            set_tcl_result_string(interp, &mouse_str);
+                            return TCL_OK as c_int;
+                        }
+                    }
+                    Ok(_) => {
+                        // Non-mouse event (keyboard, etc.) - ignore and keep polling
+                        continue;
+                    }
+                    Err(_) => {
+                        // Error - ignore and keep polling
+                        continue;
+                    }
+                }
+            }
+        }
+    }
+}
+
+extern "C" fn poll_event_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        let timeout_ms = if objc >= 2 {
+            let timeout_obj = *objv.offset(1);
+            let timeout_ptr = Tcl_GetString(timeout_obj);
+            let timeout_str = CStr::from_ptr(timeout_ptr).to_string_lossy();
+            match timeout_str.parse::<u64>() {
+                Ok(v) => v,
+                Err(_) => {
+                    set_tcl_result_string(interp, "Invalid timeout value");
+                    return TCL_ERROR as c_int;
+                }
+            }
+        } else {
+            0
+        };
+        
+        // Poll for ANY event (mouse or keyboard)
         if event::poll(Duration::from_millis(timeout_ms)).unwrap_or(false) {
             match read_event() {
                 Ok(Event::Mouse(mouse_event)) => {
                     let mouse_str = format_mouse_event(&mouse_event);
                     if !mouse_str.is_empty() {
-                        set_tcl_result_string(interp, &mouse_str);
+                        // Return "mouse <event>"
+                        set_tcl_result_string(interp, &format!("mouse {}", mouse_str));
                         return TCL_OK as c_int;
                     }
                 }
-                Ok(_) => {} // Ignore non-mouse events
+                Ok(Event::Key(key_event)) if key_event.kind == KeyEventKind::Press => {
+                    let key_str = format_key_event(&key_event);
+                    if !key_str.is_empty() {
+                        // Return "key <keyname>"
+                        set_tcl_result_string(interp, &format!("key {}", key_str));
+                        return TCL_OK as c_int;
+                    }
+                }
+                Ok(_) => {} // Ignore other events
                 Err(_) => {} // Ignore errors
             }
         }
         
-        // No mouse event found - return empty result
+        // No event found - return empty result
         set_tcl_result_string(interp, "");
         TCL_OK as c_int
     }
