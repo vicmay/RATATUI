@@ -251,6 +251,45 @@ set key [ratatui::wait_key]
 puts "You pressed: $key"
 ```
 
+### `ratatui::poll_mouse ?timeout_ms?`
+
+Polls for mouse events with an optional timeout in milliseconds. Returns a mouse event string if an event occurred, or an empty string if timeout occurred. If timeout is not specified, defaults to 0 (non-blocking).
+
+**Mouse Event Format:**
+- `down <col> <row> <button>` - Mouse button pressed
+- `up <col> <row> <button>` - Mouse button released
+- `drag <col> <row> <button>` - Mouse dragged with button held
+- `move <col> <row>` - Mouse moved (no button)
+- `scroll <col> <row> <direction>` - Mouse wheel scrolled (up/down/left/right)
+
+Where `<button>` is one of: `left`, `right`, `middle`
+
+**Example:**
+```tcl
+set mouse [ratatui::poll_mouse 100]
+if {$mouse != ""} {
+    puts "Mouse event: $mouse"
+    # Example: "down 10 5 left" means left button pressed at column 10, row 5
+}
+```
+
+### `ratatui::chart datasets ?title?`
+
+Displays a line chart with one or more datasets. Each dataset is a list containing a name and a list of {x y} coordinate pairs. The chart automatically calculates appropriate bounds from the data.
+
+**Example:**
+```tcl
+# Single dataset
+set data1 [list [list 0 0] [list 1 2] [list 2 1] [list 3 4]]
+set dataset1 [list "Series 1" $data1]
+ratatui::chart [list $dataset1] "My Chart"
+
+# Multiple datasets
+set data2 [list [list 0 1] [list 1 3] [list 2 2] [list 3 5]]
+set dataset2 [list "Series 2" $data2]
+ratatui::chart [list $dataset1 $dataset2] "Multi-Series Chart"
+```
+
 #### Key Names Returned
 
 The keyboard input commands return key names in the following format:
@@ -265,17 +304,25 @@ The keyboard input commands return key names in the following format:
 
 The following widgets are available in the ratatui TCL package:
 
-1. **Block** - Basic container with borders and title (now with custom border support!)
+1. **Block** - Basic container with borders and title (with custom border support!)
 2. **Paragraph** - Text display with wrapping and alignment
 3. **List** - List of items
 4. **Table** - Tabular data display
 5. **Gauge** - Progress indicator (horizontal bar)
-6. **LineGauge** - Compact single-line progress indicator (NEW!)
+6. **LineGauge** - Compact single-line progress indicator
 7. **BarChart** - Bar chart visualization
-8. **Sparkline** - Compact line chart for trends
-9. **Tabs** - Tab navigation widget
-10. **Scrollbar** - Scrollbar indicator
-11. **Layout** - Split terminal into multiple areas
+8. **Chart** - Line chart with multiple datasets (NEW!)
+9. **Sparkline** - Compact line chart for trends
+10. **Tabs** - Tab navigation widget
+11. **Scrollbar** - Scrollbar indicator
+12. **Layout** - Split terminal into multiple areas
+
+## Input Handling
+
+- **poll_key** - Non-blocking keyboard input with timeout
+- **read_key** - Blocking keyboard input
+- **wait_key** - Alias for read_key
+- **poll_mouse** - Non-blocking mouse input with timeout (NEW!)
 
 ## Examples
 
@@ -287,9 +334,11 @@ Several example scripts are provided in the `examples/` directory:
 - `examples/list_example.tcl` - List widget example
 - `examples/table_example.tcl` - Table widget example
 - `examples/gauge_example.tcl` - Progress gauge example
-- `examples/linegauge_example.tcl` - Line gauge example (NEW!)
-- `examples/custom_borders_example.tcl` - Custom borders demo (NEW!)
+- `examples/linegauge_example.tcl` - Line gauge example
+- `examples/custom_borders_example.tcl` - Custom borders demo
 - `examples/barchart_example.tcl` - Bar chart example
+- `examples/chart_example.tcl` - Line chart example (NEW!)
+- `examples/mouse_example.tcl` - Mouse input demo (NEW!)
 - `examples/sparkline_example.tcl` - Sparkline example
 - `examples/tabs_example.tcl` - Tabs example
 - `examples/scrollbar_example.tcl` - Scrollbar example

@@ -7,7 +7,7 @@ use ratatui::prelude::*;
 use ratatui::widgets::*;
 use crossterm::execute;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind, MouseButton, EnableMouseCapture, DisableMouseCapture};
 use crossterm::event::read as read_event;
 use std::io::{self, stdout, Write};
 use std::time::Duration;
@@ -189,6 +189,22 @@ unsafe fn register_commands(interp: *mut Tcl_Interp) {
         ptr::null_mut(),
         None,
     );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::poll_mouse\0".as_ptr() as *const c_char,
+        Some(poll_mouse_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::chart\0".as_ptr() as *const c_char,
+        Some(chart_cmd),
+        ptr::null_mut(),
+        None,
+    );
 }
 
 extern "C" fn init_cmd(
@@ -216,6 +232,14 @@ extern "C" fn init_cmd(
         // NOW enable raw mode
         if enable_raw_mode().is_err() {
             set_tcl_result_string(interp, "Failed to enable raw mode");
+            execute!(stdout(), LeaveAlternateScreen).ok();
+            return TCL_ERROR as c_int;
+        }
+        
+        // Enable mouse capture
+        if execute!(stdout(), EnableMouseCapture).is_err() {
+            set_tcl_result_string(interp, "Failed to enable mouse capture");
+            disable_raw_mode().ok();
             execute!(stdout(), LeaveAlternateScreen).ok();
             return TCL_ERROR as c_int;
         }
@@ -261,7 +285,7 @@ extern "C" fn cleanup_cmd(
     let mut terminal_guard = TERMINAL.lock().unwrap();
     if terminal_guard.is_some() {
         *terminal_guard = None;
-        execute!(stdout(), LeaveAlternateScreen).ok();
+        execute!(stdout(), DisableMouseCapture, LeaveAlternateScreen).ok();
         disable_raw_mode().ok();
         stdout().flush().ok();
     }
@@ -778,6 +802,168 @@ extern "C" fn sparkline_cmd(
     }
 }
 
+extern "C" fn chart_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::chart datasets ?title?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        // Parse datasets: list of {name data_points}
+        // data_points is a list of {x y} pairs
+        let datasets_obj = *objv.offset(1);
+        let mut dataset_count: c_int = 0;
+        let mut datasets_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+        
+        if Tcl_ListObjGetElements(interp, datasets_obj, &mut dataset_count, &mut datasets_ptr) == TCL_ERROR as c_int {
+            set_tcl_result_string(interp, "Invalid datasets list format");
+            return TCL_ERROR as c_int;
+        }
+        
+        let mut all_datasets: Vec<Dataset> = Vec::new();
+        let mut all_data_storage: Vec<Vec<(f64, f64)>> = Vec::new();
+        
+        for i in 0..dataset_count {
+            let dataset_obj = *datasets_ptr.offset(i as isize);
+            let mut parts_count: c_int = 0;
+            let mut parts_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+            
+            if Tcl_ListObjGetElements(interp, dataset_obj, &mut parts_count, &mut parts_ptr) != TCL_OK as c_int || parts_count < 2 {
+                set_tcl_result_string(interp, &format!("Invalid dataset format at index {}", i));
+                return TCL_ERROR as c_int;
+            }
+            
+            // Get dataset name (currently unused, but kept for future use)
+            let _name_obj = *parts_ptr.offset(0);
+            let _name_ptr = Tcl_GetString(_name_obj);
+            let _name = CStr::from_ptr(_name_ptr).to_string_lossy().to_string();
+            
+            // Get data points
+            let points_obj = *parts_ptr.offset(1);
+            let mut point_count: c_int = 0;
+            let mut points_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+            
+            if Tcl_ListObjGetElements(interp, points_obj, &mut point_count, &mut points_ptr) == TCL_ERROR as c_int {
+                set_tcl_result_string(interp, &format!("Invalid points list for dataset {}", i));
+                return TCL_ERROR as c_int;
+            }
+            
+            let mut data_points: Vec<(f64, f64)> = Vec::new();
+            for j in 0..point_count {
+                let point_obj = *points_ptr.offset(j as isize);
+                let mut coord_count: c_int = 0;
+                let mut coord_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+                
+                if Tcl_ListObjGetElements(interp, point_obj, &mut coord_count, &mut coord_ptr) != TCL_OK as c_int || coord_count != 2 {
+                    set_tcl_result_string(interp, &format!("Invalid point format at dataset {} point {}", i, j));
+                    return TCL_ERROR as c_int;
+                }
+                
+                let x_obj = *coord_ptr.offset(0);
+                let x_ptr = Tcl_GetString(x_obj);
+                let x_str = CStr::from_ptr(x_ptr).to_string_lossy();
+                let x: f64 = match x_str.parse() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        set_tcl_result_string(interp, &format!("Invalid x value at dataset {} point {}", i, j));
+                        return TCL_ERROR as c_int;
+                    }
+                };
+                
+                let y_obj = *coord_ptr.offset(1);
+                let y_ptr = Tcl_GetString(y_obj);
+                let y_str = CStr::from_ptr(y_ptr).to_string_lossy();
+                let y: f64 = match y_str.parse() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        set_tcl_result_string(interp, &format!("Invalid y value at dataset {} point {}", i, j));
+                        return TCL_ERROR as c_int;
+                    }
+                };
+                
+                data_points.push((x, y));
+            }
+            
+            all_data_storage.push(data_points);
+        }
+        
+        // Create datasets with references to stored data
+        for (i, data) in all_data_storage.iter().enumerate() {
+            let name = format!("Series {}", i + 1);
+            let dataset = Dataset::default()
+                .name(name)
+                .marker(symbols::Marker::Dot)
+                .style(Style::default().fg(Color::Cyan))
+                .data(data.as_slice());
+            all_datasets.push(dataset);
+        }
+        
+        let title = if objc >= 3 {
+            let title_obj = *objv.offset(2);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            title_cstr.to_string_lossy().to_string()
+        } else {
+            "Chart".to_string()
+        };
+        
+        // Calculate bounds from data
+        let mut min_x = f64::MAX;
+        let mut max_x = f64::MIN;
+        let mut min_y = f64::MAX;
+        let mut max_y = f64::MIN;
+        
+        for data in &all_data_storage {
+            for (x, y) in data {
+                if *x < min_x { min_x = *x; }
+                if *x > max_x { max_x = *x; }
+                if *y < min_y { min_y = *y; }
+                if *y > max_y { max_y = *y; }
+            }
+        }
+        
+        // Add some padding
+        let x_range = max_x - min_x;
+        let y_range = max_y - min_y;
+        min_x -= x_range * 0.1;
+        max_x += x_range * 0.1;
+        min_y -= y_range * 0.1;
+        max_y += y_range * 0.1;
+        
+        let chart = Chart::new(all_datasets)
+            .block(Block::default().borders(Borders::ALL).title(title.as_str()))
+            .x_axis(Axis::default()
+                .title("X")
+                .style(Style::default().fg(Color::Gray))
+                .bounds([min_x, max_x]))
+            .y_axis(Axis::default()
+                .title("Y")
+                .style(Style::default().fg(Color::Gray))
+                .bounds([min_y, max_y]));
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(chart, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render chart");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
 extern "C" fn tabs_cmd(
     _client_data: *mut std::ffi::c_void,
     interp: *mut Tcl_Interp,
@@ -1253,6 +1439,96 @@ extern "C" fn wait_key_cmd(
                 Ok(_) => {} // Ignore non-key events
                 Err(_) => {} // Ignore errors
             }
+        }
+    }
+}
+
+extern "C" fn poll_mouse_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        let timeout_ms = if objc >= 2 {
+            let timeout_obj = *objv.offset(1);
+            let timeout_ptr = Tcl_GetString(timeout_obj);
+            let timeout_str = CStr::from_ptr(timeout_ptr).to_string_lossy();
+            match timeout_str.parse::<u64>() {
+                Ok(v) => v,
+                Err(_) => {
+                    set_tcl_result_string(interp, "Invalid timeout value");
+                    return TCL_ERROR as c_int;
+                }
+            }
+        } else {
+            0
+        };
+        
+        // Poll for events with timeout
+        if event::poll(Duration::from_millis(timeout_ms)).unwrap_or(false) {
+            match read_event() {
+                Ok(Event::Mouse(mouse_event)) => {
+                    let mouse_str = format_mouse_event(&mouse_event);
+                    if !mouse_str.is_empty() {
+                        set_tcl_result_string(interp, &mouse_str);
+                        return TCL_OK as c_int;
+                    }
+                }
+                Ok(_) => {} // Ignore non-mouse events
+                Err(_) => {} // Ignore errors
+            }
+        }
+        
+        // No mouse event found - return empty result
+        set_tcl_result_string(interp, "");
+        TCL_OK as c_int
+    }
+}
+
+fn format_mouse_event(mouse_event: &MouseEvent) -> String {
+    let col = mouse_event.column;
+    let row = mouse_event.row;
+    
+    match mouse_event.kind {
+        MouseEventKind::Down(button) => {
+            let button_str = match button {
+                MouseButton::Left => "left",
+                MouseButton::Right => "right",
+                MouseButton::Middle => "middle",
+            };
+            format!("down {} {} {}", col, row, button_str)
+        }
+        MouseEventKind::Up(button) => {
+            let button_str = match button {
+                MouseButton::Left => "left",
+                MouseButton::Right => "right",
+                MouseButton::Middle => "middle",
+            };
+            format!("up {} {} {}", col, row, button_str)
+        }
+        MouseEventKind::Drag(button) => {
+            let button_str = match button {
+                MouseButton::Left => "left",
+                MouseButton::Right => "right",
+                MouseButton::Middle => "middle",
+            };
+            format!("drag {} {} {}", col, row, button_str)
+        }
+        MouseEventKind::Moved => {
+            format!("move {} {}", col, row)
+        }
+        MouseEventKind::ScrollDown => {
+            format!("scroll {} {} down", col, row)
+        }
+        MouseEventKind::ScrollUp => {
+            format!("scroll {} {} up", col, row)
+        }
+        MouseEventKind::ScrollLeft => {
+            format!("scroll {} {} left", col, row)
+        }
+        MouseEventKind::ScrollRight => {
+            format!("scroll {} {} right", col, row)
         }
     }
 }

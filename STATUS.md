@@ -23,6 +23,14 @@
 - ✅ Handles special keys (arrows, function keys, etc.)
 - ✅ Handles modifiers (Ctrl, Alt)
 
+### Mouse Input
+- ✅ `ratatui::poll_mouse <timeout_ms>` - Works correctly (NEW!)
+- ✅ Mouse capture enabled/disabled automatically
+- ✅ Detects clicks (left, right, middle)
+- ✅ Detects mouse movement and dragging
+- ✅ Detects scroll events (up, down, left, right)
+- ✅ Returns position (column, row) with each event
+
 ### Drawing Widgets
 All widgets tested and working:
 - ✅ `ratatui::paragraph`
@@ -30,8 +38,9 @@ All widgets tested and working:
 - ✅ `ratatui::list`
 - ✅ `ratatui::table`
 - ✅ `ratatui::gauge`
-- ✅ `ratatui::linegauge` (NEW!)
+- ✅ `ratatui::linegauge`
 - ✅ `ratatui::barchart`
+- ✅ `ratatui::chart` (line chart with multiple datasets - NEW!)
 - ✅ `ratatui::sparkline`
 - ✅ `ratatui::tabs`
 - ✅ `ratatui::scrollbar`
@@ -40,11 +49,14 @@ All widgets tested and working:
 
 ### Test Suite
 - ✅ `test_working.tcl` - Automated tests pass
-- ✅ `test_new_features.tcl` - New features tests pass (NEW!)
+- ✅ `test_new_features.tcl` - Quick wins tests pass
+- ✅ `test_mouse_and_chart.tcl` - Mouse and chart tests pass (NEW!)
 - ✅ `examples/debug_key_test.tcl` - Interactive keyboard test
 - ✅ `examples/simple_interactive_test.tcl` - Simple key test
-- ✅ `examples/linegauge_example.tcl` - LineGauge demo (NEW!)
-- ✅ `examples/custom_borders_example.tcl` - Custom borders demo (NEW!)
+- ✅ `examples/linegauge_example.tcl` - LineGauge demo
+- ✅ `examples/custom_borders_example.tcl` - Custom borders demo
+- ✅ `examples/chart_example.tcl` - Chart demo (NEW!)
+- ✅ `examples/mouse_example.tcl` - Mouse input demo (NEW!)
 - ✅ All example scripts functional
 
 ## Recent Additions
@@ -70,6 +82,32 @@ All widgets tested and working:
 - ✅ Documentation updated
 
 **Result:** ✅ Two new features added in ~1 hour
+
+### High-Value Features (Completed)
+**Added:** Mouse Input and Chart widget
+
+**Implementation:**
+1. **Mouse Input** - Full mouse event handling
+   - Automatic mouse capture enable/disable
+   - Click detection (left, right, middle buttons)
+   - Drag and movement tracking
+   - Scroll wheel support (all directions)
+   - Position reporting (column, row)
+   
+2. **Chart Widget** - Line chart with multiple datasets
+   - Multiple data series support
+   - Automatic bounds calculation
+   - X/Y axis with labels
+   - Floating point support
+   - Negative values support
+   - Auto-scaling with padding
+
+**Testing:**
+- ✅ All 5 tests passing in `test_mouse_and_chart.tcl`
+- ✅ Example scripts created and working
+- ✅ Documentation updated
+
+**Result:** ✅ Two major features added (~2-3 hours)
 
 ## Recent Fixes
 
