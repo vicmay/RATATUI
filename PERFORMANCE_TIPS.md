@@ -2,31 +2,37 @@
 
 ## Screen Flickering Issue
 
+### Important Discovery
+
+**`ratatui::clear` is NOT needed for normal rendering!** 
+
+Ratatui's terminal backend automatically handles screen updates efficiently. When you render a widget, it only updates the changed portions of the screen. Calling `ratatui::clear` explicitly is what causes flickering.
+
 ### Problem
 
-If you see screen flickering, especially when there are no events, it's because you're redrawing the screen on every loop iteration:
+If you see screen flickering, it's because you're calling `ratatui::clear` on every loop iteration:
 
 ```tcl
 # BAD - Causes flickering:
 while {$running} {
-    ratatui::clear          # ← Clears screen every loop
-    ratatui::paragraph ...  # ← Redraws every loop
+    ratatui::clear          # ← This causes flicker!
+    ratatui::paragraph ...  # ← This alone is fine
     
     set event [ratatui::poll_event 100]
     # Process event...
 }
 ```
 
-When `poll_event` times out (no event), the screen is still being cleared and redrawn, causing visible flicker.
+When `poll_event` times out (no event), the screen is still being cleared, causing visible flicker.
 
 ### Solution
 
-**Only redraw when something actually changes:**
+**Simply don't call `ratatui::clear` - just render your widgets!**
 
 ```tcl
-# GOOD - No flickering:
+# BEST - No flickering, simplest approach:
 proc drawScreen {data} {
-    ratatui::clear
+    # No ratatui::clear needed!
     ratatui::paragraph $data "Title" center
 }
 
@@ -47,20 +53,49 @@ while {$running} {
 }
 ```
 
-### Key Principle
+**Alternative:** If you need to clear (e.g., changing layouts), only do it when needed:
 
-**Redraw only when state changes, not on every loop iteration.**
+```tcl
+# GOOD - Clear only when changing screens:
+proc drawScreen {data clearFirst} {
+    if {$clearFirst} {
+        ratatui::clear
+    }
+    ratatui::paragraph $data "Title" center
+}
 
-This is a fundamental principle in TUI applications:
-- Event arrives → Update state → Redraw
-- No event → Do nothing (no redraw)
+# Clear on first draw
+drawScreen $initialData 1
+
+while {$running} {
+    set event [ratatui::poll_event 100]
+    
+    if {$event != ""} {
+        # Normal updates don't need clear
+        drawScreen $updatedData 0
+    }
+}
+```
+
+### Key Principles
+
+1. **Don't call `ratatui::clear` unless you need to change the entire screen layout**
+   - Ratatui handles incremental updates automatically
+   - Widgets only redraw what changed
+   
+2. **Redraw only when state changes, not on every loop iteration**
+   - Event arrives → Update state → Redraw
+   - No event → Do nothing (no redraw)
 
 ### Performance Impact
 
 | Pattern | Redraws per second | Flicker | CPU Usage |
 |---------|-------------------|---------|-----------|
-| Redraw every loop | ~10/sec | High | High |
-| Redraw on event only | ~0-5/sec | None | Low |
+| Clear + redraw every loop | ~10/sec | **High** | High |
+| Redraw on event only (with clear) | ~0-5/sec | Low | Medium |
+| Redraw on event only (no clear) | ~0-5/sec | **None** | **Low** |
+
+**Best approach:** Redraw on events only, without calling `clear`.
 
 ---
 
@@ -213,7 +248,7 @@ set lastKey "None"
 set lastMouse "None"
 
 proc drawUI {counter lastKey lastMouse} {
-    ratatui::clear
+    # No ratatui::clear needed - Ratatui handles updates automatically!
     
     set msg "Optimized Event Loop\n\n"
     append msg "Counter: $counter\n"
@@ -296,15 +331,25 @@ if {$type eq "mouse"} {
 ## Summary
 
 ✅ **Do:**
-- Redraw only when state changes
+- **Skip `ratatui::clear` for normal rendering** - Ratatui handles updates automatically
+- Redraw only when state changes (not every loop)
 - Use appropriate timeouts (50-100ms for most apps)
 - Track button state if you need multi-button detection
 - Use the middle button for "both buttons" actions
 
 ❌ **Don't:**
-- Redraw on every loop iteration
+- Call `ratatui::clear` on every frame (causes flicker)
+- Redraw on every loop iteration (even without events)
 - Use 0ms timeout (busy loop)
-- Expect single events for multiple buttons
-- Clear/redraw when nothing changed
+- Expect single events for multiple buttons pressed
+
+### When to Use `ratatui::clear`
+
+Only use `ratatui::clear` when:
+- Switching between completely different screens/layouts
+- You need to erase everything and start fresh
+- Changing the number or type of widgets displayed
+
+For normal updates (text changes, counters, status updates), just re-render the widget - no clear needed!
 
 **Result:** Smooth, flicker-free, responsive TUI applications! 🎉

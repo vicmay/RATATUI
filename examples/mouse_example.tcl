@@ -18,7 +18,8 @@ set lastEvent "None"
 
 # Helper function to draw the screen
 proc drawScreen {eventCount lastEvent} {
-    ratatui::clear
+    # Note: ratatui::clear is NOT needed!
+    # Ratatui automatically handles screen updates efficiently
     
     set msg "Mouse Input Demo\n\n"
     append msg "Event Count: $eventCount\n"
