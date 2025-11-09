@@ -147,8 +147,8 @@ while {$running} {
                 set running 0
                 set needsRedraw 0
                 
-            } elseif {[string length $key] == 1} {
-                # Regular character - insert at cursor
+            } elseif {$key eq " " || [string length $key] == 1} {
+                # Regular character - insert at cursor (including space)
                 set before [string range $inputBuffer 0 [expr {$cursorPos - 1}]]
                 set after [string range $inputBuffer $cursorPos end]
                 set inputBuffer "$before$key$after"

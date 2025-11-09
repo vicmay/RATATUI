@@ -180,12 +180,23 @@ if {$key eq "Tab"} {
 
 ### 1. Character Detection
 
+**Important:** Space character needs special handling!
+
 ```tcl
+# CORRECT - handles space properly:
+if {$key eq " " || [string length $key] == 1} {
+    # Regular character including space
+    append buffer $key
+}
+
+# WRONG - misses space character:
 if {[string length $key] == 1} {
-    # It's a regular character (a-z, 0-9, space, etc.)
+    # This works for a-z, 0-9, but NOT space!
     append buffer $key
 }
 ```
+
+Why? The space key returns `" "` which has length 1, but the condition needs to explicitly check for it first to avoid issues with TCL's string handling.
 
 ### 2. Special Key Handling
 

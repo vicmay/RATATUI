@@ -67,8 +67,11 @@ while {$running} {
                     set currentInput [string range $currentInput 0 end-1]
                     drawScreen $currentInput $submissions
                 }
-            } elseif {[string length $key] == 1} {
-                # Add character to input
+            } elseif {$key eq "Ctrl+c"} {
+                # Exit immediately
+                set running 0
+            } elseif {$key eq " " || [string length $key] == 1} {
+                # Add character to input (including space)
                 append currentInput $key
                 drawScreen $currentInput $submissions
             }

@@ -132,8 +132,8 @@ while {$running} {
             } elseif {$key eq "Ctrl+c"} {
                 set running 0
                 
-            } elseif {[string length $key] == 1} {
-                # Add character to current field
+            } elseif {$key eq " " || [string length $key] == 1} {
+                # Add character to current field (including space)
                 set currentValue [dict get $values $currentFieldName]
                 dict set values $currentFieldName "$currentValue$key"
                 drawForm $fields $values $currentField $submissions
