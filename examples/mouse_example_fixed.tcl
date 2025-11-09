@@ -15,11 +15,12 @@ ratatui::init
 set running 1
 set eventCount 0
 set lastEvent "None"
+set needsRedraw 1
 
-while {$running} {
+# Helper function to draw the screen
+proc drawScreen {eventCount lastEvent} {
     ratatui::clear
     
-    # Display instructions
     set msg "Mouse & Keyboard Demo\n\n"
     append msg "Event Count: $eventCount\n"
     append msg "Last Event: $lastEvent\n\n"
@@ -32,7 +33,12 @@ while {$running} {
     append msg "Press 'q' key to quit"
     
     ratatui::paragraph $msg "Unified Event Demo" center
-    
+}
+
+# Initial draw
+drawScreen $eventCount $lastEvent
+
+while {$running} {
     # Poll for ANY event (mouse or keyboard) with 100ms timeout
     set event [ratatui::poll_event 100]
     
@@ -55,7 +61,11 @@ while {$running} {
         } elseif {$type eq "mouse"} {
             set lastEvent "Mouse: $data"
         }
+        
+        # Only redraw when we have an event
+        drawScreen $eventCount $lastEvent
     }
+    # No redraw on timeout - eliminates flicker!
 }
 
 ratatui::cleanup

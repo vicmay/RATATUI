@@ -6,7 +6,7 @@ lappend auto_path $libDir
 
 package require ratatui
 
-puts "Mouse Input Example"
+puts "Mouse Input Example (Using poll_event)"
 puts "Move mouse, click, drag, scroll - press 'q' to quit"
 puts ""
 
@@ -14,13 +14,15 @@ ratatui::init
 
 set running 1
 set eventCount 0
+set lastEvent "None"
 
-while {$running} {
+# Helper function to draw the screen
+proc drawScreen {eventCount lastEvent} {
     ratatui::clear
     
-    # Display instructions
     set msg "Mouse Input Demo\n\n"
-    append msg "Event Count: $eventCount\n\n"
+    append msg "Event Count: $eventCount\n"
+    append msg "Last Event: $lastEvent\n\n"
     append msg "Try:\n"
     append msg "- Move mouse\n"
     append msg "- Click left/right/middle button\n"
@@ -29,32 +31,34 @@ while {$running} {
     append msg "Press 'q' key to quit"
     
     ratatui::paragraph $msg "Mouse Demo" center
+}
+
+# Initial draw
+drawScreen $eventCount $lastEvent
+
+while {$running} {
+    # Poll for ANY event (mouse or keyboard) with 100ms timeout
+    set event [ratatui::poll_event 100]
     
-    # Poll for mouse events (100ms timeout)
-    set mouse [ratatui::poll_mouse 100]
-    
-    if {$mouse != ""} {
-        incr eventCount
-        
-        # Parse mouse event
-        set parts [split $mouse]
+    if {$event != ""} {
+        set parts [split $event]
         set type [lindex $parts 0]
+        set data [lrange $parts 1 end]
         
-        ratatui::clear
-        set info "Mouse Event #$eventCount\n\n"
-        append info "Type: $type\n"
-        append info "Full event: $mouse\n\n"
-        append info "Press 'q' to quit"
-        ratatui::paragraph $info "Mouse Event" center
-        
-        after 500
+        if {$type eq "key"} {
+            set key [lindex $data 0]
+            if {$key eq "q"} {
+                set running 0
+            }
+        } elseif {$type eq "mouse"} {
+            incr eventCount
+            set lastEvent "Mouse: $data"
+            
+            # Only redraw when we have a mouse event
+            drawScreen $eventCount $lastEvent
+        }
     }
-    
-    # Check for 'q' key to quit
-    set key [ratatui::poll_key 0]
-    if {$key eq "q"} {
-        set running 0
-    }
+    # No redraw on timeout - eliminates flicker!
 }
 
 ratatui::cleanup
