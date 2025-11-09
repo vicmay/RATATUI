@@ -123,6 +123,16 @@ Displays a progress gauge widget. The ratio should be a value between 0.0 and 1.
 ratatui::gauge 0.65 "65% Complete"
 ```
 
+### `ratatui::linegauge ratio label ?title?`
+
+Displays a compact single-line progress indicator. The ratio should be a value between 0.0 and 1.0. Optional title parameter adds a border with title.
+
+**Example:**
+```tcl
+ratatui::linegauge 0.75 "Loading..." "Progress"
+ratatui::linegauge 0.5 "50%"
+```
+
 ### `ratatui::barchart data ?title?`
 
 Displays a bar chart. The data should be a list of pairs, where each pair is `{label value}`.
@@ -195,11 +205,18 @@ ratatui::paragraph "This is a centered paragraph." "Title" center
 
 ### `ratatui::block ?title? ?borders?`
 
-Displays a block widget with optional title and border configuration. Borders can be "all" or "none".
+Displays a block widget with optional title and border configuration. Borders can be:
+- `"all"` or `"1"` - All four borders (default)
+- `"none"` or `"0"` - No borders
+- Custom combinations using `|` separator: `"top|bottom"`, `"left|right"`, `"top|left|right"`, etc.
+- Individual sides: `"top"`, `"bottom"`, `"left"`, `"right"` (or short forms: `"t"`, `"b"`, `"l"`, `"r"`)
 
-**Example:**
+**Examples:**
 ```tcl
 ratatui::block "My Block" all
+ratatui::block "Top and Bottom" "top|bottom"
+ratatui::block "Three Sides" "top|left|right"
+ratatui::block "No Borders" none
 ```
 
 ### `ratatui::read_key`
@@ -248,16 +265,17 @@ The keyboard input commands return key names in the following format:
 
 The following widgets are available in the ratatui TCL package:
 
-1. **Block** - Basic container with borders and title
+1. **Block** - Basic container with borders and title (now with custom border support!)
 2. **Paragraph** - Text display with wrapping and alignment
 3. **List** - List of items
 4. **Table** - Tabular data display
-5. **Gauge** - Progress indicator
-6. **BarChart** - Bar chart visualization
-7. **Sparkline** - Compact line chart for trends
-8. **Tabs** - Tab navigation widget
-9. **Scrollbar** - Scrollbar indicator
-10. **Layout** - Split terminal into multiple areas
+5. **Gauge** - Progress indicator (horizontal bar)
+6. **LineGauge** - Compact single-line progress indicator (NEW!)
+7. **BarChart** - Bar chart visualization
+8. **Sparkline** - Compact line chart for trends
+9. **Tabs** - Tab navigation widget
+10. **Scrollbar** - Scrollbar indicator
+11. **Layout** - Split terminal into multiple areas
 
 ## Examples
 
@@ -269,6 +287,8 @@ Several example scripts are provided in the `examples/` directory:
 - `examples/list_example.tcl` - List widget example
 - `examples/table_example.tcl` - Table widget example
 - `examples/gauge_example.tcl` - Progress gauge example
+- `examples/linegauge_example.tcl` - Line gauge example (NEW!)
+- `examples/custom_borders_example.tcl` - Custom borders demo (NEW!)
 - `examples/barchart_example.tcl` - Bar chart example
 - `examples/sparkline_example.tcl` - Sparkline example
 - `examples/tabs_example.tcl` - Tabs example

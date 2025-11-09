@@ -96,6 +96,14 @@ unsafe fn register_commands(interp: *mut Tcl_Interp) {
     
     Tcl_CreateObjCommand(
         interp,
+        b"ratatui::linegauge\0".as_ptr() as *const c_char,
+        Some(linegauge_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
         b"ratatui::barchart\0".as_ptr() as *const c_char,
         Some(barchart_cmd),
         ptr::null_mut(),
@@ -540,6 +548,70 @@ extern "C" fn gauge_cmd(
                 f.render_widget(gauge, size);
             }).is_err() {
                 set_tcl_result_string(interp, "Failed to render gauge");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn linegauge_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 3 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::linegauge ratio label ?title?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let ratio_obj = *objv.offset(1);
+        let ratio_ptr = Tcl_GetString(ratio_obj);
+        let ratio_str = CStr::from_ptr(ratio_ptr).to_string_lossy();
+        let ratio: f64 = match ratio_str.parse::<f64>() {
+            Ok(r) => r.max(0.0).min(1.0),
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid ratio value (must be 0.0-1.0)");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let label_obj = *objv.offset(2);
+        let label_ptr = Tcl_GetString(label_obj);
+        let label_cstr = CStr::from_ptr(label_ptr);
+        let label = label_cstr.to_string_lossy().to_string();
+        
+        let title = if objc >= 4 {
+            let title_obj = *objv.offset(3);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            Some(title_cstr.to_string_lossy().to_string())
+        } else {
+            None
+        };
+        
+        let mut linegauge = LineGauge::default()
+            .filled_style(Style::default().fg(Color::Green))
+            .ratio(ratio)
+            .label(label.as_str());
+        
+        if let Some(ref t) = title {
+            linegauge = linegauge.block(Block::default().borders(Borders::ALL).title(t.as_str()));
+        }
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(linegauge, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render line gauge");
                 return TCL_ERROR as c_int;
             }
         } else {
@@ -1045,12 +1117,29 @@ extern "C" fn block_cmd(
             let borders_obj = *objv.offset(2);
             let borders_ptr = Tcl_GetString(borders_obj);
             let borders_str = CStr::from_ptr(borders_ptr).to_string_lossy().to_lowercase();
+            
+            // Parse border specification
             if borders_str == "none" || borders_str == "0" {
                 Borders::NONE
             } else if borders_str == "all" || borders_str == "1" {
                 Borders::ALL
             } else {
-                Borders::ALL
+                // Parse custom borders like "top|bottom" or "left|right|top"
+                let mut custom_borders = Borders::NONE;
+                for part in borders_str.split('|') {
+                    match part.trim() {
+                        "top" | "t" => custom_borders |= Borders::TOP,
+                        "bottom" | "b" => custom_borders |= Borders::BOTTOM,
+                        "left" | "l" => custom_borders |= Borders::LEFT,
+                        "right" | "r" => custom_borders |= Borders::RIGHT,
+                        _ => {}
+                    }
+                }
+                if custom_borders == Borders::NONE {
+                    Borders::ALL // Default if invalid
+                } else {
+                    custom_borders
+                }
             }
         } else {
             Borders::ALL

@@ -26,10 +26,11 @@
 ### Drawing Widgets
 All widgets tested and working:
 - ✅ `ratatui::paragraph`
-- ✅ `ratatui::block`
+- ✅ `ratatui::block` (with custom border support!)
 - ✅ `ratatui::list`
 - ✅ `ratatui::table`
 - ✅ `ratatui::gauge`
+- ✅ `ratatui::linegauge` (NEW!)
 - ✅ `ratatui::barchart`
 - ✅ `ratatui::sparkline`
 - ✅ `ratatui::tabs`
@@ -39,9 +40,36 @@ All widgets tested and working:
 
 ### Test Suite
 - ✅ `test_working.tcl` - Automated tests pass
+- ✅ `test_new_features.tcl` - New features tests pass (NEW!)
 - ✅ `examples/debug_key_test.tcl` - Interactive keyboard test
 - ✅ `examples/simple_interactive_test.tcl` - Simple key test
+- ✅ `examples/linegauge_example.tcl` - LineGauge demo (NEW!)
+- ✅ `examples/custom_borders_example.tcl` - Custom borders demo (NEW!)
 - ✅ All example scripts functional
+
+## Recent Additions
+
+### Quick Win Features (Completed)
+**Added:** LineGauge widget and Custom Borders support
+
+**Implementation:**
+1. **LineGauge Widget** - Compact single-line progress indicator
+   - Similar to Gauge but more compact
+   - Optional title parameter
+   - Uses `filled_style` for modern API
+   
+2. **Custom Borders** - Flexible border configuration for Block widget
+   - Support for individual sides: `top`, `bottom`, `left`, `right`
+   - Combinations using `|` separator: `top|bottom`, `left|right`, etc.
+   - Short forms: `t`, `b`, `l`, `r`
+   - Backward compatible with `all` and `none`
+
+**Testing:**
+- ✅ All 8 tests passing in `test_new_features.tcl`
+- ✅ Example scripts created and working
+- ✅ Documentation updated
+
+**Result:** ✅ Two new features added in ~1 hour
 
 ## Recent Fixes
 
