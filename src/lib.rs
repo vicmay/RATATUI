@@ -1636,7 +1636,7 @@ fn format_key_event(key_event: &KeyEvent) -> String {
             
             // Handle Ctrl+C specially
             if has_ctrl && (byte_val == 3 || c == 'c' || c == 'C') {
-                return "Ctrl+C".to_string();
+                return "Ctrl+c".to_string();
             }
             
             // Reject control characters (0-31) unless they're Ctrl+letter combinations
