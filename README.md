@@ -1,0 +1,324 @@
+# Ratatui TCL Extension
+
+A TCL package wrapper for the Rust TUI library [Ratatui](https://github.com/ratatui-org/ratatui).
+
+## Requirements
+
+- Rust (latest stable version)
+- TCL 8.6 or later
+- TCL development libraries (tcl-dev or tcl-devel package)
+- pkg-config
+
+## Building
+
+```bash
+make build
+```
+
+Or manually:
+
+```bash
+cargo build --release
+cp target/release/libratatuitcl.so .
+```
+
+## Installation
+
+```bash
+make install prefix=/usr/local
+```
+
+Or manually copy the library and pkgIndex.tcl to your TCL library path.
+
+## Usage
+
+```tcl
+package require ratatui
+
+# Initialize the terminal
+ratatui::init
+
+# Draw some text
+ratatui::draw "Hello, Ratatui from TCL!"
+
+# Render a block widget with title
+ratatui::render "My Title"
+
+# Display a list
+set items [list "Item 1" "Item 2" "Item 3"]
+ratatui::list $items "My List"
+
+# Display a table
+set rows [list [list "Name" "Age"] [list "Alice" "25"] [list "Bob" "30"]]
+ratatui::table $rows "My Table"
+
+# Display a progress gauge
+ratatui::gauge 0.75 "75% Complete"
+
+# Display a bar chart
+set data [list [list "Jan" "100"] [list "Feb" "150"] [list "Mar" "200"]]
+ratatui::barchart $data "Sales Chart"
+
+# Cleanup when done
+ratatui::cleanup
+```
+
+## API
+
+### `ratatui::init`
+
+Initializes the terminal for ratatui. Must be called before any drawing operations.
+
+### `ratatui::cleanup`
+
+Cleans up and restores the terminal. Should be called when done with ratatui.
+
+### `ratatui::draw text`
+
+Draws the given text in a bordered paragraph widget with automatic text wrapping.
+
+**Example:**
+```tcl
+ratatui::draw "This is a long text that will be automatically wrapped to fit the terminal width."
+```
+
+### `ratatui::render ?title?`
+
+Renders a simple block widget with borders. If a title is provided, it will be displayed centered at the top.
+
+**Example:**
+```tcl
+ratatui::render "My Block Title"
+```
+
+### `ratatui::list items ?title?`
+
+Displays a list widget with the provided items. The items should be a TCL list.
+
+**Example:**
+```tcl
+set items [list "First item" "Second item" "Third item"]
+ratatui::list $items "My List"
+```
+
+### `ratatui::table rows ?title?`
+
+Displays a table widget. Each row should be a list of cells. The first row determines the number of columns.
+
+**Example:**
+```tcl
+set rows [list \
+    [list "Name" "Age" "Role"] \
+    [list "Alice" "25" "Engineer"] \
+    [list "Bob" "30" "Designer"]]
+ratatui::table $rows "Employee Table"
+```
+
+### `ratatui::gauge ratio label`
+
+Displays a progress gauge widget. The ratio should be a value between 0.0 and 1.0.
+
+**Example:**
+```tcl
+ratatui::gauge 0.65 "65% Complete"
+```
+
+### `ratatui::barchart data ?title?`
+
+Displays a bar chart. The data should be a list of pairs, where each pair is `{label value}`.
+
+**Example:**
+```tcl
+set data [list \
+    [list "Q1" "1250"] \
+    [list "Q2" "1890"] \
+    [list "Q3" "2100"]]
+ratatui::barchart $data "Quarterly Sales"
+```
+
+### `ratatui::clear`
+
+Clears the terminal screen.
+
+**Example:**
+```tcl
+ratatui::clear
+```
+
+### `ratatui::sparkline data ?title?`
+
+Displays a sparkline widget for visualizing data trends. The data should be a list of numeric values.
+
+**Example:**
+```tcl
+set data [list 10 20 15 25 30 20 35 40]
+ratatui::sparkline $data "Trend"
+```
+
+### `ratatui::tabs titles selected`
+
+Displays a tabs widget. The titles should be a list of tab names, and selected is the index of the currently selected tab (0-based).
+
+**Example:**
+```tcl
+set tabs [list "Home" "Settings" "About"]
+ratatui::tabs $tabs 0
+```
+
+### `ratatui::scrollbar orientation content_length viewport_start viewport_length`
+
+Displays a scrollbar widget. Orientation can be "vertical" or "horizontal". The other parameters define the scrollbar state.
+
+**Example:**
+```tcl
+ratatui::scrollbar vertical 100 20 10
+```
+
+### `ratatui::layout direction constraints`
+
+Displays a layout with multiple areas. Direction can be "horizontal" or "vertical". Constraints is a list of layout constraints like "Percentage(50)" or "Length(20)".
+
+**Example:**
+```tcl
+set constraints [list "Percentage(50)" "Percentage(50)"]
+ratatui::layout horizontal $constraints
+```
+
+### `ratatui::paragraph text ?title? ?alignment?`
+
+Displays a paragraph widget with optional title and alignment. Alignment can be "left", "center", or "right".
+
+**Example:**
+```tcl
+ratatui::paragraph "This is a centered paragraph." "Title" center
+```
+
+### `ratatui::block ?title? ?borders?`
+
+Displays a block widget with optional title and border configuration. Borders can be "all" or "none".
+
+**Example:**
+```tcl
+ratatui::block "My Block" all
+```
+
+### `ratatui::read_key`
+
+Reads a key press from the keyboard (blocking). Returns the key name as a string (e.g., "a", "Enter", "Left", "Ctrl+c", etc.).
+
+**Example:**
+```tcl
+set key [ratatui::read_key]
+puts "You pressed: $key"
+```
+
+### `ratatui::poll_key ?timeout_ms?`
+
+Polls for a key press with an optional timeout in milliseconds. Returns the key name if a key was pressed, or an empty string if timeout occurred. If timeout is not specified, defaults to 0 (non-blocking).
+
+**Example:**
+```tcl
+set key [ratatui::poll_key 100]
+if {$key != ""} {
+    puts "Key pressed: $key"
+}
+```
+
+### `ratatui::wait_key`
+
+Waits for a key press (blocking, no timeout). Returns the key name.
+
+**Example:**
+```tcl
+set key [ratatui::wait_key]
+puts "You pressed: $key"
+```
+
+#### Key Names Returned
+
+The keyboard input commands return key names in the following format:
+- Regular characters: "a", "b", "1", "2", etc.
+- Special keys: "Enter", "Esc", "Tab", "Backspace", "Delete", "Insert"
+- Arrow keys: "Up", "Down", "Left", "Right"
+- Function keys: "F1", "F2", ..., "F12"
+- Modifiers: "Ctrl+a", "Alt+b", "Shift+c", etc.
+- Other: "Home", "End", "PageUp", "PageDown", etc.
+
+## Complete Widget List
+
+The following widgets are available in the ratatui TCL package:
+
+1. **Block** - Basic container with borders and title
+2. **Paragraph** - Text display with wrapping and alignment
+3. **List** - List of items
+4. **Table** - Tabular data display
+5. **Gauge** - Progress indicator
+6. **BarChart** - Bar chart visualization
+7. **Sparkline** - Compact line chart for trends
+8. **Tabs** - Tab navigation widget
+9. **Scrollbar** - Scrollbar indicator
+10. **Layout** - Split terminal into multiple areas
+
+## Examples
+
+Several example scripts are provided in the `examples/` directory:
+
+- `example.tcl` - Basic usage example
+- `examples/widgets_demo.tcl` - Demo of basic widgets
+- `examples/comprehensive_demo.tcl` - Comprehensive demo of all widgets
+- `examples/list_example.tcl` - List widget example
+- `examples/table_example.tcl` - Table widget example
+- `examples/gauge_example.tcl` - Progress gauge example
+- `examples/barchart_example.tcl` - Bar chart example
+- `examples/sparkline_example.tcl` - Sparkline example
+- `examples/tabs_example.tcl` - Tabs example
+- `examples/scrollbar_example.tcl` - Scrollbar example
+- `examples/layout_example.tcl` - Layout example
+- `examples/paragraph_example.tcl` - Paragraph example
+- `examples/block_example.tcl` - Block example
+- `examples/keyboard_input_example.tcl` - Keyboard input example
+- `examples/interactive_demo.tcl` - Interactive demo with keyboard navigation
+
+Run any example with:
+```bash
+tclsh examples/comprehensive_demo.tcl
+```
+
+For an interactive example with keyboard input:
+```bash
+tclsh examples/interactive_demo.tcl
+```
+
+## Testing
+
+### Automated Tests
+
+Run the automated test suite:
+
+```bash
+tclsh test_working.tcl
+```
+
+This tests:
+- ✓ poll_key with timeout (no input)
+- ✓ Drawing and clearing
+- ✓ Multiple poll_key calls
+
+### Interactive Tests
+
+Test keyboard input interactively:
+
+```bash
+tclsh examples/debug_key_test.tcl
+```
+
+Press various keys to test detection. Press 'q' to quit.
+
+### All Tests
+
+See `TEST_SUITE.md` for complete testing documentation.
+
+## License
+
+This project is provided as-is. Ratatui is licensed under the MIT license.
+

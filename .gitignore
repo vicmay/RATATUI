@@ -1,0 +1,13 @@
+target/
+Cargo.lock
+*.so
+*.dylib
+*.dll
+*.a
+.DS_Store
+*.swp
+*.swo
+*~
+build/
+*.log
+

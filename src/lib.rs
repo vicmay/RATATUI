@@ -1,0 +1,1281 @@
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_int};
+use std::ptr;
+use std::sync::Mutex;
+use tcl_sys::*;
+use ratatui::prelude::*;
+use ratatui::widgets::*;
+use crossterm::execute;
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::read as read_event;
+use std::io::{self, stdout, Write};
+use std::time::Duration;
+use std::os::unix::io::AsRawFd;
+
+lazy_static::lazy_static! {
+    static ref TERMINAL: Mutex<Option<Terminal<CrosstermBackend<io::Stdout>>>> = Mutex::new(None);
+}
+
+#[no_mangle]
+pub extern "C" fn Ratatuitcl_Init(interp: *mut Tcl_Interp) -> c_int {
+    unsafe {
+        let version_str = CString::new("8.6").unwrap();
+        if Tcl_InitStubs(interp, version_str.as_ptr(), 0) == ptr::null_mut() {
+            return TCL_ERROR as c_int;
+        }
+        
+        let pkg_name = CString::new("ratatui").unwrap();
+        let pkg_version = CString::new("0.1.0").unwrap();
+        if Tcl_PkgProvide(interp, pkg_name.as_ptr(), pkg_version.as_ptr()) == TCL_ERROR as c_int {
+            return TCL_ERROR as c_int;
+        }
+        
+        register_commands(interp);
+        
+        TCL_OK as c_int
+    }
+}
+
+unsafe fn register_commands(interp: *mut Tcl_Interp) {
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::init\0".as_ptr() as *const c_char,
+        Some(init_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::cleanup\0".as_ptr() as *const c_char,
+        Some(cleanup_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::draw\0".as_ptr() as *const c_char,
+        Some(draw_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::render\0".as_ptr() as *const c_char,
+        Some(render_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::list\0".as_ptr() as *const c_char,
+        Some(list_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::table\0".as_ptr() as *const c_char,
+        Some(table_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::gauge\0".as_ptr() as *const c_char,
+        Some(gauge_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::barchart\0".as_ptr() as *const c_char,
+        Some(barchart_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::sparkline\0".as_ptr() as *const c_char,
+        Some(sparkline_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::tabs\0".as_ptr() as *const c_char,
+        Some(tabs_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::clear\0".as_ptr() as *const c_char,
+        Some(clear_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::scrollbar\0".as_ptr() as *const c_char,
+        Some(scrollbar_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::layout\0".as_ptr() as *const c_char,
+        Some(layout_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::paragraph\0".as_ptr() as *const c_char,
+        Some(paragraph_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::block\0".as_ptr() as *const c_char,
+        Some(block_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::read_key\0".as_ptr() as *const c_char,
+        Some(read_key_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::poll_key\0".as_ptr() as *const c_char,
+        Some(poll_key_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::wait_key\0".as_ptr() as *const c_char,
+        Some(wait_key_cmd),
+        ptr::null_mut(),
+        None,
+    );
+}
+
+extern "C" fn init_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    _objc: c_int,
+    _objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        // CRITICAL: Flush stdin's buffer BEFORE entering raw mode
+        // This clears any garbage data from TCL or shell
+        let stdin_fd = io::stdin().as_raw_fd();
+        libc::tcflush(stdin_fd, libc::TCIFLUSH);
+        
+        // Enter alternate screen FIRST, before raw mode
+        if execute!(stdout(), EnterAlternateScreen).is_err() {
+            set_tcl_result_string(interp, "Failed to enter alternate screen");
+            return TCL_ERROR as c_int;
+        }
+        stdout().flush().ok();
+        
+        // Small delay for alternate screen to take effect
+        std::thread::sleep(Duration::from_millis(50));
+        
+        // NOW enable raw mode
+        if enable_raw_mode().is_err() {
+            set_tcl_result_string(interp, "Failed to enable raw mode");
+            execute!(stdout(), LeaveAlternateScreen).ok();
+            return TCL_ERROR as c_int;
+        }
+        
+        // Flush stdin again after entering raw mode
+        libc::tcflush(stdin_fd, libc::TCIFLUSH);
+        
+        // Give everything time to stabilize
+        std::thread::sleep(Duration::from_millis(200));
+        
+        // Drain any crossterm events
+        while event::poll(Duration::from_millis(50)).unwrap_or(false) {
+            let _ = read_event();
+        }
+        
+        // Final flush to be absolutely sure
+        libc::tcflush(stdin_fd, libc::TCIFLUSH);
+        
+        let backend = CrosstermBackend::new(stdout());
+        match Terminal::new(backend) {
+            Ok(term) => {
+                let mut terminal_guard = TERMINAL.lock().unwrap();
+                *terminal_guard = Some(term);
+            }
+            Err(e) => {
+                set_tcl_result_string(interp, &format!("Failed to create terminal: {}", e));
+                disable_raw_mode().ok();
+                execute!(stdout(), LeaveAlternateScreen).ok();
+                return TCL_ERROR as c_int;
+            }
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn cleanup_cmd(
+    _client_data: *mut std::ffi::c_void,
+    _interp: *mut Tcl_Interp,
+    _objc: c_int,
+    _objv: *const *mut Tcl_Obj,
+) -> c_int {
+    let mut terminal_guard = TERMINAL.lock().unwrap();
+    if terminal_guard.is_some() {
+        *terminal_guard = None;
+        execute!(stdout(), LeaveAlternateScreen).ok();
+        disable_raw_mode().ok();
+        stdout().flush().ok();
+    }
+    TCL_OK as c_int
+}
+
+extern "C" fn draw_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::draw text\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let text_obj = *objv.offset(1);
+        let text_ptr = Tcl_GetString(text_obj);
+        let text_cstr = CStr::from_ptr(text_ptr);
+        let text = text_cstr.to_string_lossy();
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                let paragraph = Paragraph::new(text.as_ref())
+                    .block(Block::default().borders(Borders::ALL))
+                    .wrap(Wrap { trim: true });
+                f.render_widget(paragraph, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to draw to terminal");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn render_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        let title = if objc >= 2 {
+            let title_obj = *objv.offset(1);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            title_cstr.to_string_lossy().to_string()
+        } else {
+            "Ratatui TCL".to_string()
+        };
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .title(title.as_str())
+                    .title_alignment(Alignment::Center);
+                f.render_widget(block, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render to terminal");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn list_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::list items ?title?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let items_obj = *objv.offset(1);
+        let mut item_count: c_int = 0;
+        let mut items_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+        
+        if Tcl_ListObjGetElements(interp, items_obj, &mut item_count, &mut items_ptr) == TCL_ERROR as c_int {
+            set_tcl_result_string(interp, "Invalid list format");
+            return TCL_ERROR as c_int;
+        }
+        
+        let mut items: Vec<String> = Vec::new();
+        for i in 0..item_count {
+            let item_obj = *items_ptr.offset(i as isize);
+            let item_ptr = Tcl_GetString(item_obj);
+            let item_cstr = CStr::from_ptr(item_ptr);
+            items.push(item_cstr.to_string_lossy().to_string());
+        }
+        
+        let title = if objc >= 3 {
+            let title_obj = *objv.offset(2);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            title_cstr.to_string_lossy().to_string()
+        } else {
+            "List".to_string()
+        };
+        
+        let list_items: Vec<ListItem> = items.iter().map(|s| ListItem::new(s.as_str())).collect();
+        let list = List::new(list_items)
+            .block(Block::default().borders(Borders::ALL).title(title.as_str()))
+            .highlight_style(Style::default().add_modifier(Modifier::BOLD));
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(list, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render list");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn table_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::table rows ?title?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let rows_obj = *objv.offset(1);
+        let mut row_count: c_int = 0;
+        let mut rows_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+        
+        if Tcl_ListObjGetElements(interp, rows_obj, &mut row_count, &mut rows_ptr) == TCL_ERROR as c_int {
+            set_tcl_result_string(interp, "Invalid rows list format");
+            return TCL_ERROR as c_int;
+        }
+        
+        let mut table_rows: Vec<Row> = Vec::new();
+        let mut first_row_cell_count: usize = 0;
+        let mut all_cell_strings: Vec<Vec<String>> = Vec::new();
+        
+        for i in 0..row_count {
+            let row_obj = *rows_ptr.offset(i as isize);
+            let mut cell_count: c_int = 0;
+            let mut cells_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+            
+            if Tcl_ListObjGetElements(interp, row_obj, &mut cell_count, &mut cells_ptr) == TCL_ERROR as c_int {
+                set_tcl_result_string(interp, &format!("Invalid row {} format", i));
+                return TCL_ERROR as c_int;
+            }
+            
+            if i == 0 {
+                first_row_cell_count = cell_count as usize;
+            }
+            
+            let mut row_strings: Vec<String> = Vec::new();
+            for j in 0..cell_count {
+                let cell_obj = *cells_ptr.offset(j as isize);
+                let cell_ptr = Tcl_GetString(cell_obj);
+                let cell_cstr = CStr::from_ptr(cell_ptr);
+                row_strings.push(cell_cstr.to_string_lossy().to_string());
+            }
+            all_cell_strings.push(row_strings);
+        }
+        
+        for row_strings in &all_cell_strings {
+            let cells: Vec<Cell> = row_strings.iter().map(|s| Cell::from(s.as_str())).collect();
+            table_rows.push(Row::new(cells));
+        }
+        
+        let title = if objc >= 3 {
+            let title_obj = *objv.offset(2);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            title_cstr.to_string_lossy().to_string()
+        } else {
+            "Table".to_string()
+        };
+        
+        let widths = if first_row_cell_count == 0 {
+            vec![]
+        } else {
+            vec![Constraint::Percentage(100 / first_row_cell_count as u16); first_row_cell_count]
+        };
+        
+        let header = if first_row_cell_count > 0 {
+            let header_cells: Vec<Cell> = (0..first_row_cell_count)
+                .map(|i| Cell::from(format!("Column {}", i + 1)))
+                .collect();
+            Some(Row::new(header_cells).style(Style::default().add_modifier(Modifier::BOLD)))
+        } else {
+            None
+        };
+        
+        let mut table = Table::new(table_rows, widths)
+            .block(Block::default().borders(Borders::ALL).title(title.as_str()));
+        if let Some(h) = header {
+            table = table.header(h);
+        }
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(table, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render table");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn gauge_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 3 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::gauge ratio label\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let ratio_obj = *objv.offset(1);
+        let ratio_ptr = Tcl_GetString(ratio_obj);
+        let ratio_str = CStr::from_ptr(ratio_ptr).to_string_lossy();
+        let ratio: f64 = match ratio_str.parse::<f64>() {
+            Ok(r) => r.max(0.0).min(1.0),
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid ratio value (must be 0.0-1.0)");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let label_obj = *objv.offset(2);
+        let label_ptr = Tcl_GetString(label_obj);
+        let label_cstr = CStr::from_ptr(label_ptr);
+        let label = label_cstr.to_string_lossy().to_string();
+        
+        let gauge = Gauge::default()
+            .block(Block::default().borders(Borders::ALL).title("Progress"))
+            .gauge_style(Style::default().fg(Color::Green))
+            .percent((ratio * 100.0) as u16)
+            .label(label.as_str());
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(gauge, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render gauge");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn barchart_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::barchart data ?title?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let data_obj = *objv.offset(1);
+        let mut item_count: c_int = 0;
+        let mut items_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+        
+        if Tcl_ListObjGetElements(interp, data_obj, &mut item_count, &mut items_ptr) == TCL_ERROR as c_int {
+            set_tcl_result_string(interp, "Invalid data list format");
+            return TCL_ERROR as c_int;
+        }
+        
+        let mut bar_data: Vec<(String, u64)> = Vec::new();
+        
+        for i in 0..item_count {
+            let item_obj = *items_ptr.offset(i as isize);
+            let mut pair_count: c_int = 0;
+            let mut pair_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+            
+            if Tcl_ListObjGetElements(interp, item_obj, &mut pair_count, &mut pair_ptr) != TCL_OK as c_int || pair_count != 2 {
+                set_tcl_result_string(interp, &format!("Invalid bar data format at index {}", i));
+                return TCL_ERROR as c_int;
+            }
+            
+            let label_obj = *pair_ptr.offset(0);
+            let label_ptr = Tcl_GetString(label_obj);
+            let label = CStr::from_ptr(label_ptr).to_string_lossy().to_string();
+            
+            let value_obj = *pair_ptr.offset(1);
+            let value_ptr = Tcl_GetString(value_obj);
+            let value_str = CStr::from_ptr(value_ptr).to_string_lossy();
+            let value: u64 = match value_str.parse() {
+                Ok(v) => v,
+                Err(_) => {
+                    set_tcl_result_string(interp, &format!("Invalid value at index {}", i));
+                    return TCL_ERROR as c_int;
+                }
+            };
+            
+            bar_data.push((label, value));
+        }
+        
+        let bars: Vec<Bar> = bar_data.iter()
+            .map(|(label, value)| Bar::default().value(*value).label(label.as_str().into()))
+            .collect();
+        
+        let title = if objc >= 3 {
+            let title_obj = *objv.offset(2);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            title_cstr.to_string_lossy().to_string()
+        } else {
+            "Bar Chart".to_string()
+        };
+        
+        let barchart = BarChart::default()
+            .block(Block::default().borders(Borders::ALL).title(title.as_str()))
+            .data(BarGroup::default().bars(&bars))
+            .bar_width(3)
+            .bar_gap(1);
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(barchart, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render bar chart");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn sparkline_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::sparkline data ?title?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let data_obj = *objv.offset(1);
+        let mut item_count: c_int = 0;
+        let mut items_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+        
+        if Tcl_ListObjGetElements(interp, data_obj, &mut item_count, &mut items_ptr) == TCL_ERROR as c_int {
+            set_tcl_result_string(interp, "Invalid data list format");
+            return TCL_ERROR as c_int;
+        }
+        
+        let mut data: Vec<u64> = Vec::new();
+        for i in 0..item_count {
+            let item_obj = *items_ptr.offset(i as isize);
+            let item_ptr = Tcl_GetString(item_obj);
+            let item_str = CStr::from_ptr(item_ptr).to_string_lossy();
+            match item_str.parse::<u64>() {
+                Ok(v) => data.push(v),
+                Err(_) => {
+                    set_tcl_result_string(interp, &format!("Invalid value at index {}", i));
+                    return TCL_ERROR as c_int;
+                }
+            }
+        }
+        
+        let title = if objc >= 3 {
+            let title_obj = *objv.offset(2);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            title_cstr.to_string_lossy().to_string()
+        } else {
+            "Sparkline".to_string()
+        };
+        
+        let sparkline = Sparkline::default()
+            .block(Block::default().borders(Borders::ALL).title(title.as_str()))
+            .data(&data)
+            .style(Style::default().fg(Color::Green));
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(sparkline, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render sparkline");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn tabs_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 3 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::tabs titles selected\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let titles_obj = *objv.offset(1);
+        let mut title_count: c_int = 0;
+        let mut titles_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+        
+        if Tcl_ListObjGetElements(interp, titles_obj, &mut title_count, &mut titles_ptr) == TCL_ERROR as c_int {
+            set_tcl_result_string(interp, "Invalid titles list format");
+            return TCL_ERROR as c_int;
+        }
+        
+        let mut titles: Vec<Line> = Vec::new();
+        let mut title_strings: Vec<String> = Vec::new();
+        for i in 0..title_count {
+            let title_obj = *titles_ptr.offset(i as isize);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            title_strings.push(title_cstr.to_string_lossy().to_string());
+        }
+        for title_str in &title_strings {
+            titles.push(Line::from(title_str.as_str()));
+        }
+        
+        let selected_obj = *objv.offset(2);
+        let selected_ptr = Tcl_GetString(selected_obj);
+        let selected_str = CStr::from_ptr(selected_ptr).to_string_lossy();
+        let selected: usize = match selected_str.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid selected index");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        if selected >= titles.len() {
+            set_tcl_result_string(interp, "Selected index out of range");
+            return TCL_ERROR as c_int;
+        }
+        
+        let tabs = Tabs::new(titles)
+            .block(Block::default().borders(Borders::ALL))
+            .select(selected)
+            .style(Style::default())
+            .highlight_style(Style::default().add_modifier(Modifier::BOLD));
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(tabs, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render tabs");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn clear_cmd(
+    _client_data: *mut std::ffi::c_void,
+    _interp: *mut Tcl_Interp,
+    _objc: c_int,
+    _objv: *const *mut Tcl_Obj,
+) -> c_int {
+    let mut terminal_guard = TERMINAL.lock().unwrap();
+    if let Some(ref mut terminal) = *terminal_guard {
+        if terminal.clear().is_err() {
+            return TCL_ERROR as c_int;
+        }
+    }
+    TCL_OK as c_int
+}
+
+
+extern "C" fn scrollbar_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 4 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::scrollbar orientation content_length viewport_start viewport_length\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let orient_obj = *objv.offset(1);
+        let orient_ptr = Tcl_GetString(orient_obj);
+        let orient_str = CStr::from_ptr(orient_ptr).to_string_lossy();
+        let orientation = if orient_str.to_lowercase() == "vertical" || orient_str == "v" {
+            ScrollbarOrientation::VerticalRight
+        } else {
+            ScrollbarOrientation::HorizontalBottom
+        };
+        
+        let content_len_obj = *objv.offset(2);
+        let content_len_ptr = Tcl_GetString(content_len_obj);
+        let content_len_str = CStr::from_ptr(content_len_ptr).to_string_lossy();
+        let content_length: usize = match content_len_str.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid content_length");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let viewport_start_obj = *objv.offset(3);
+        let viewport_start_ptr = Tcl_GetString(viewport_start_obj);
+        let viewport_start_str = CStr::from_ptr(viewport_start_ptr).to_string_lossy();
+        let viewport_start: usize = match viewport_start_str.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid viewport_start");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let viewport_len_obj = *objv.offset(4);
+        let viewport_len_ptr = Tcl_GetString(viewport_len_obj);
+        let viewport_len_str = CStr::from_ptr(viewport_len_ptr).to_string_lossy();
+        let viewport_length: usize = match viewport_len_str.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid viewport_length");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let scrollbar = Scrollbar::default()
+            .orientation(orientation);
+        
+        let mut state = ScrollbarState::new(content_length)
+            .viewport_content_length(viewport_length)
+            .position(viewport_start);
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_stateful_widget(scrollbar, size, &mut state);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render scrollbar");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn layout_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 3 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::layout direction constraints\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let direction_obj = *objv.offset(1);
+        let direction_ptr = Tcl_GetString(direction_obj);
+        let direction_str = CStr::from_ptr(direction_ptr).to_string_lossy().to_lowercase();
+        
+        let constraints_obj = *objv.offset(2);
+        let mut constraint_count: c_int = 0;
+        let mut constraints_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+        
+        if Tcl_ListObjGetElements(interp, constraints_obj, &mut constraint_count, &mut constraints_ptr) == TCL_ERROR as c_int {
+            set_tcl_result_string(interp, "Invalid constraints list format");
+            return TCL_ERROR as c_int;
+        }
+        
+        let mut constraints: Vec<Constraint> = Vec::new();
+        for i in 0..constraint_count {
+            let constraint_obj = *constraints_ptr.offset(i as isize);
+            let constraint_ptr = Tcl_GetString(constraint_obj);
+            let constraint_str = CStr::from_ptr(constraint_ptr).to_string_lossy();
+            
+            if constraint_str.starts_with("Percentage(") {
+                let pct_str = constraint_str.trim_start_matches("Percentage(").trim_end_matches(")");
+                if let Ok(pct) = pct_str.parse::<u16>() {
+                    constraints.push(Constraint::Percentage(pct));
+                }
+            } else if constraint_str.starts_with("Length(") {
+                let len_str = constraint_str.trim_start_matches("Length(").trim_end_matches(")");
+                if let Ok(len) = len_str.parse::<u16>() {
+                    constraints.push(Constraint::Length(len));
+                }
+            } else if constraint_str == "Min(0)" || constraint_str == "Min" {
+                constraints.push(Constraint::Min(0));
+            } else if constraint_str == "Max(100)" || constraint_str == "Max" {
+                constraints.push(Constraint::Max(100));
+            } else {
+                constraints.push(Constraint::Percentage(100 / constraint_count as u16));
+            }
+        }
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                let chunks = if direction_str == "horizontal" || direction_str == "h" {
+                    Layout::default()
+                        .direction(Direction::Horizontal)
+                        .constraints(constraints.as_slice())
+                        .split(size)
+                } else {
+                    Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints(constraints.as_slice())
+                        .split(size)
+                };
+                
+                for (i, chunk) in chunks.iter().enumerate() {
+                    let block = Block::default()
+                        .borders(Borders::ALL)
+                        .title(format!("Area {}", i + 1));
+                    f.render_widget(block, *chunk);
+                }
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render layout");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn paragraph_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::paragraph text ?title? ?alignment?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let text_obj = *objv.offset(1);
+        let text_ptr = Tcl_GetString(text_obj);
+        let text_cstr = CStr::from_ptr(text_ptr);
+        let text = text_cstr.to_string_lossy().to_string();
+        
+        let title = if objc >= 3 {
+            let title_obj = *objv.offset(2);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            Some(title_cstr.to_string_lossy().to_string())
+        } else {
+            None
+        };
+        
+        let alignment = if objc >= 4 {
+            let align_obj = *objv.offset(3);
+            let align_ptr = Tcl_GetString(align_obj);
+            let align_str = CStr::from_ptr(align_ptr).to_string_lossy().to_lowercase();
+            match align_str.as_str() {
+                "left" | "l" => Alignment::Left,
+                "center" | "c" => Alignment::Center,
+                "right" | "r" => Alignment::Right,
+                _ => Alignment::Left,
+            }
+        } else {
+            Alignment::Left
+        };
+        
+        let mut paragraph = Paragraph::new(text.as_str())
+            .wrap(Wrap { trim: true })
+            .alignment(alignment);
+        
+        if let Some(ref t) = title {
+            paragraph = paragraph.block(Block::default().borders(Borders::ALL).title(t.as_str()));
+        }
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(paragraph, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render paragraph");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn block_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        let title = if objc >= 2 {
+            let title_obj = *objv.offset(1);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            Some(title_cstr.to_string_lossy().to_string())
+        } else {
+            None
+        };
+        
+        let borders = if objc >= 3 {
+            let borders_obj = *objv.offset(2);
+            let borders_ptr = Tcl_GetString(borders_obj);
+            let borders_str = CStr::from_ptr(borders_ptr).to_string_lossy().to_lowercase();
+            if borders_str == "none" || borders_str == "0" {
+                Borders::NONE
+            } else if borders_str == "all" || borders_str == "1" {
+                Borders::ALL
+            } else {
+                Borders::ALL
+            }
+        } else {
+            Borders::ALL
+        };
+        
+        let mut block = Block::default().borders(borders);
+        if let Some(ref t) = title {
+            block = block.title(t.as_str()).title_alignment(Alignment::Center);
+        }
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(block, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render block");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn read_key_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    _objc: c_int,
+    _objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        loop {
+            match read_event() {
+                Ok(Event::Key(key_event)) if key_event.kind == KeyEventKind::Press => {
+                    let key_str = format_key_event(&key_event);
+                    if !key_str.is_empty() {
+                        set_tcl_result_string(interp, &key_str);
+                        return TCL_OK as c_int;
+                    }
+                }
+                Ok(_) => {} // Ignore non-key events
+                Err(_) => {} // Ignore errors, keep waiting
+            }
+        }
+    }
+}
+
+extern "C" fn poll_key_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        let timeout_ms = if objc >= 2 {
+            let timeout_obj = *objv.offset(1);
+            let timeout_ptr = Tcl_GetString(timeout_obj);
+            let timeout_str = CStr::from_ptr(timeout_ptr).to_string_lossy();
+            match timeout_str.parse::<u64>() {
+                Ok(v) => v,
+                Err(_) => {
+                    set_tcl_result_string(interp, "Invalid timeout value");
+                    return TCL_ERROR as c_int;
+                }
+            }
+        } else {
+            0
+        };
+        
+        // Poll for events with timeout
+        if event::poll(Duration::from_millis(timeout_ms)).unwrap_or(false) {
+            match read_event() {
+                Ok(Event::Key(key_event)) if key_event.kind == KeyEventKind::Press => {
+                    let key_str = format_key_event(&key_event);
+                    if !key_str.is_empty() {
+                        set_tcl_result_string(interp, &key_str);
+                        return TCL_OK as c_int;
+                    }
+                }
+                Ok(_) => {} // Ignore non-key events
+                Err(_) => {} // Ignore errors
+            }
+        }
+        
+        // No key found - return empty result
+        set_tcl_result_string(interp, "");
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn wait_key_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    _objc: c_int,
+    _objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        loop {
+            match read_event() {
+                Ok(Event::Key(key_event)) if key_event.kind == KeyEventKind::Press => {
+                    let key_str = format_key_event(&key_event);
+                    if !key_str.is_empty() {
+                        set_tcl_result_string(interp, &key_str);
+                        return TCL_OK as c_int;
+                    }
+                }
+                Ok(_) => {} // Ignore non-key events
+                Err(_) => {} // Ignore errors
+            }
+        }
+    }
+}
+
+fn format_key_event(key_event: &KeyEvent) -> String {
+    let has_ctrl = key_event.modifiers.contains(KeyModifiers::CONTROL);
+    let has_alt = key_event.modifiers.contains(KeyModifiers::ALT);
+    
+    match key_event.code {
+        KeyCode::Char(c) => {
+            // CRITICAL: Validate that this is a single, valid character
+            // First check: must be valid UTF-8 (Rust char is always valid UTF-8)
+            // Second check: must be ASCII for simplicity and safety
+            if !c.is_ascii() {
+                return String::new();
+            }
+            
+            let byte_val = c as u8;
+            
+            // Reject ESC (0x1B) - this should be KeyCode::Esc
+            if byte_val == 0x1B {
+                return String::new();
+            }
+            
+            // Handle Ctrl+C specially
+            if has_ctrl && (byte_val == 3 || c == 'c' || c == 'C') {
+                return "Ctrl+C".to_string();
+            }
+            
+            // Reject control characters (0-31) unless they're Ctrl+letter combinations
+            if byte_val < 32 {
+                if has_ctrl && byte_val >= 1 && byte_val <= 26 {
+                    // Valid Ctrl+letter combination
+                    let letter = (b'a' + byte_val - 1) as char;
+                    return format!("Ctrl+{}", letter);
+                } else {
+                    // Reject other control characters
+                    return String::new();
+                }
+            }
+            
+            // Only accept standard printable ASCII (32-126)
+            if byte_val > 126 {
+                return String::new();
+            }
+            
+            // Build result string
+            let mut result = String::new();
+            if has_ctrl {
+                result.push_str("Ctrl+");
+            }
+            if has_alt {
+                result.push_str("Alt+");
+            }
+            result.push(c);
+            
+            // Validate result is ASCII and reasonable length
+            if !result.is_ascii() || result.len() > 20 {
+                return String::new();
+            }
+            
+            result
+        }
+        KeyCode::Backspace => {
+            let mut result = String::new();
+            if has_ctrl { result.push_str("Ctrl+"); }
+            if has_alt { result.push_str("Alt+"); }
+            result.push_str("Backspace");
+            result
+        }
+        KeyCode::Enter => {
+            let mut result = String::new();
+            if has_ctrl { result.push_str("Ctrl+"); }
+            if has_alt { result.push_str("Alt+"); }
+            result.push_str("Enter");
+            result
+        }
+        KeyCode::Left => "Left".to_string(),
+        KeyCode::Right => "Right".to_string(),
+        KeyCode::Up => "Up".to_string(),
+        KeyCode::Down => "Down".to_string(),
+        KeyCode::Home => "Home".to_string(),
+        KeyCode::End => "End".to_string(),
+        KeyCode::PageUp => "PageUp".to_string(),
+        KeyCode::PageDown => "PageDown".to_string(),
+        KeyCode::Tab => "Tab".to_string(),
+        KeyCode::BackTab => "BackTab".to_string(),
+        KeyCode::Delete => "Delete".to_string(),
+        KeyCode::Insert => "Insert".to_string(),
+        KeyCode::F(n) => format!("F{}", n),
+        KeyCode::Null => String::new(),
+        KeyCode::Esc => "Esc".to_string(),
+        KeyCode::CapsLock => String::new(), // Skip lock keys
+        KeyCode::ScrollLock => String::new(),
+        KeyCode::NumLock => String::new(),
+        KeyCode::PrintScreen => String::new(),
+        KeyCode::Pause => String::new(),
+        KeyCode::Menu => String::new(),
+        KeyCode::KeypadBegin => String::new(),
+        KeyCode::Media(_) => String::new(),
+        KeyCode::Modifier(_) => String::new(),
+    }
+}
+
+unsafe fn set_tcl_result_string(interp: *mut Tcl_Interp, s: &str) {
+    // Create a vector to hold the string + null terminator
+    let mut bytes = s.as_bytes().to_vec();
+    bytes.push(0);
+    
+    // Create Tcl object directly from bytes
+    // Tcl_NewStringObj copies the data, so bytes can be dropped
+    let obj = Tcl_NewStringObj(bytes.as_ptr() as *const c_char, s.len() as c_int);
+    Tcl_SetObjResult(interp, obj);
+}
+
