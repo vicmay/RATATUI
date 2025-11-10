@@ -43,11 +43,11 @@ ratatui::style::create "selected" "black" "cyan" "bold"
 
 # Create task list with different priorities
 set tasks [list \
-    "[CRITICAL] Fix critical bug in production" \
-    "[WARNING] Review pull request #42" \
-    "[INFO] Update documentation" \
-    "[TODO] Plan next sprint" \
-    "[DONE] Clean up old branches" \
+    "\[CRITICAL\] Fix critical bug in production" \
+    "\[WARNING\] Review pull request #42" \
+    "\[INFO\] Update documentation" \
+    "\[TODO\] Plan next sprint" \
+    "\[DONE\] Clean up old branches" \
 ]
 
 ratatui::list::state::create "tasks"
