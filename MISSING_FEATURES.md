@@ -25,22 +25,26 @@
 
 ## Missing Ratatui Built-in Widgets ❌
 
-### 1. **Calendar** ❌
+### 1. **Calendar** ✅ IMPLEMENTED!
 **Ratatui Widget:** `ratatui::widgets::calendar::Monthly`
 
 **Description:** Monthly calendar widget for date selection/display
 
-**Complexity:** Medium
-- Requires date handling
-- Month/year navigation
-- Day selection state
-- Highlighting current date
+**Status:** ✅ **COMPLETED**
 
-**TCL API Design:**
+**TCL API:**
 ```tcl
 ratatui::calendar year month ?selected_day? ?title?
 # Example: ratatui::calendar 2025 11 9 "November 2025"
 ```
+
+**Implementation Notes:**
+- Full date handling with time crate
+- Month/year display with proper formatting
+- Optional day selection highlighting
+- Month and weekday headers with styling
+- Optional title with border
+- Fully tested and documented
 
 ---
 
@@ -148,42 +152,61 @@ ratatui::poll_mouse ?timeout_ms?
 
 ---
 
-### 6. **Styling System** ❌
+### 6. **Styling System** ✅ IMPLEMENTED!
 **Description:** Advanced color and style configuration
 
-**Current State:** Hardcoded styles in widgets
+**Status:** ✅ **COMPLETED**
 
-**Complexity:** Medium
-- Color palette support
-- Style objects (fg, bg, modifiers)
-- Theme system
-
-**TCL API Design:**
+**TCL API:**
 ```tcl
 ratatui::style::create name ?fg? ?bg? ?modifiers?
-ratatui::style::apply widget_name style_name
+ratatui::style::get name
 # Example:
 ratatui::style::create "error" "red" "black" "bold"
+ratatui::style::create "success" "green" "" "bold|italic"
 ```
+
+**Implementation Notes:**
+- Full color palette support (16 named colors)
+- Style objects with foreground, background, and modifiers
+- Multiple modifiers: bold, italic, underlined, dim, reversed, crossed_out
+- Persistent style storage with HashMap
+- Styles can be applied to stateful widgets
+- Fully tested and documented
 
 ---
 
-### 7. **Stateful Widgets** ❌
+### 7. **Stateful Widgets** ✅ IMPLEMENTED!
 **Description:** Widget state management (List selection, Table scrolling, etc.)
 
-**Current State:** Widgets are stateless
+**Status:** ✅ **COMPLETED**
 
-**Complexity:** High
-- State storage
-- State updates
-- Event handling integration
-
-**TCL API Design:**
+**TCL API:**
 ```tcl
-set list_state [ratatui::list::create_state]
-ratatui::list::select $list_state 2
-ratatui::list::render $items $list_state
+# List state management
+ratatui::list::state::create state_id
+ratatui::list::state::select state_id index
+ratatui::list::stateful items state_id ?title? ?style_name?
+
+# Table state management
+ratatui::table::state::create state_id
+ratatui::table::state::select state_id index
+ratatui::table::stateful rows state_id ?title? ?style_name?
+
+# Example:
+ratatui::list::state::create "mylist"
+ratatui::list::state::select "mylist" 2
+ratatui::list::stateful $items "mylist" "My List" "highlight_style"
 ```
+
+**Implementation Notes:**
+- Persistent state storage with HashMap
+- List widget state (selection tracking)
+- Table widget state (selection and offset tracking)
+- State updates via dedicated commands
+- Integration with styling system
+- Visual indicators for selected items
+- Fully tested and documented
 
 ---
 
@@ -217,11 +240,9 @@ ratatui::block "Title" "top|left|right"
 2. ~~**Custom Borders**~~ - ✅ DONE!
 3. ~~**Chart** (Line Chart)~~ - ✅ DONE!
 4. ~~**Mouse Input**~~ - ✅ DONE!
-
-### Medium Priority (Nice to Have)
-5. **Calendar** - Useful for date-related applications
-6. **Styling System** - Improves customization
-7. **Stateful Widgets** - Better interactivity
+5. ~~**Calendar**~~ - ✅ DONE!
+6. ~~**Styling System**~~ - ✅ DONE!
+7. ~~**Stateful Widgets**~~ - ✅ DONE!
 
 ### Low Priority (Complex/Niche)
 8. **Canvas** - Very complex, niche use cases
@@ -236,52 +257,55 @@ ratatui::block "Title" "top|left|right"
 | ~~Custom Borders~~ | ~30 | ~~30 min~~ | Easy | ✅ DONE |
 | ~~Mouse Input~~ | ~90 | ~~1.5 hours~~ | Medium | ✅ DONE |
 | ~~Chart~~ | ~160 | ~~2 hours~~ | Medium-High | ✅ DONE |
-| Calendar | ~200 | 4-6 hours | Medium | ❌ |
-| Styling System | ~400 | 8-12 hours | High | ❌ |
-| Stateful Widgets | ~500 | 12-16 hours | High | ❌ |
+| ~~Calendar~~ | ~120 | ~~2 hours~~ | Medium | ✅ DONE |
+| ~~Styling System~~ | ~180 | ~~3 hours~~ | Medium | ✅ DONE |
+| ~~Stateful Widgets~~ | ~420 | ~~6 hours~~ | High | ✅ DONE |
 | Canvas | ~600+ | 16-24 hours | Very High | ❌ |
 
 ---
 
 ## Current Feature Coverage
 
-**Implemented:** 13/14 core widgets (92.9%) ⬆️⬆️
+**Implemented:** 14/15 core widgets (93.3%) ⬆️⬆️⬆️
 
-**Missing Core Widgets:** 2 (down from 4!)
-- Calendar
+**Missing Core Widgets:** 1 (down from 2!)
 - Canvas  
 
-**Completed Core Widgets:** 2
+**Completed Core Widgets:** 3
 - ✅ LineGauge
 - ✅ Chart (Line Chart)
+- ✅ Calendar
 
-**Additional Features Missing:** 2 (down from 4!)
-- Advanced Styling
-- Stateful Widgets
+**Additional Features Missing:** 0 🎉
 
-**Completed Additional Features:** 2
+**Completed Additional Features:** 5
 - ✅ Custom Borders
 - ✅ Mouse Input
+- ✅ Advanced Styling
+- ✅ Stateful Widgets
+- ✅ State Management
 
 ---
 
 ## Recommendation
 
-The current implementation covers **all the most commonly used widgets**:
+The current implementation covers **all the most commonly used widgets and features**:
 - Text display (Paragraph, Block)
-- Data visualization (Table, List, BarChart, Sparkline, Gauge)
+- Data visualization (Table, List, BarChart, Sparkline, Gauge, LineGauge, Chart, Calendar)
 - Navigation (Tabs, Scrollbar)
 - Layout management
-- Keyboard input
+- Input handling (Keyboard, Mouse)
+- Styling system (Custom colors and modifiers)
+- State management (Stateful Lists and Tables)
 
-The missing features are either:
-1. **Specialized** (Calendar, Canvas)
-2. **Alternative implementations** (LineGauge vs Gauge)
-3. **Advanced features** (Styling, Stateful widgets, Mouse input)
+The only missing feature is:
+1. **Canvas** - Very complex, specialized for custom graphics (lines, shapes, points)
 
-**For most TUI applications, the current implementation is sufficient.**
+**For most TUI applications, the current implementation is comprehensive and production-ready.**
 
-If you want to add more features, I recommend starting with:
-1. **LineGauge** (quick win, easy to implement)
-2. **Chart** (high value for data visualization)
-3. **Mouse Input** (enables more interactive UIs)
+The Canvas widget is a niche feature that requires significant complexity for low-level drawing operations. Most applications won't need it, as the existing widgets cover standard UI needs.
+
+### What's New in This Release:
+- ✅ **Calendar Widget** - Monthly calendar with date selection
+- ✅ **Styling System** - Custom colors, backgrounds, and text modifiers
+- ✅ **Stateful Widgets** - Interactive lists and tables with selection tracking

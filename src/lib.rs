@@ -2,9 +2,11 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 use std::ptr;
 use std::sync::Mutex;
+use std::collections::HashMap;
 use tcl_sys::*;
 use ratatui::prelude::*;
 use ratatui::widgets::*;
+use ratatui::widgets::calendar::{Monthly, CalendarEventStore};
 use crossterm::execute;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind, MouseButton, EnableMouseCapture, DisableMouseCapture};
@@ -12,9 +14,37 @@ use crossterm::event::read as read_event;
 use std::io::{self, stdout, Write};
 use std::time::Duration;
 use std::os::unix::io::AsRawFd;
+use time::{Date, Month, OffsetDateTime};
 
 lazy_static::lazy_static! {
     static ref TERMINAL: Mutex<Option<Terminal<CrosstermBackend<io::Stdout>>>> = Mutex::new(None);
+    static ref STYLES: Mutex<HashMap<String, Style>> = Mutex::new(HashMap::new());
+    static ref WIDGET_STATES: Mutex<HashMap<String, WidgetState>> = Mutex::new(HashMap::new());
+}
+
+// Widget state storage
+#[derive(Clone)]
+enum WidgetState {
+    List { selected: Option<usize> },
+    Table { selected: Option<usize>, offset: usize },
+}
+
+// Helper function to properly extract UTF-8 strings from TCL objects
+// TCL uses modified UTF-8 (CESU-8) internally, so we need to convert from Unicode
+unsafe fn tcl_obj_to_string(obj: *mut Tcl_Obj) -> String {
+    let mut length: c_int = 0;
+    let unicode_ptr = Tcl_GetUnicodeFromObj(obj, &mut length as *mut c_int);
+    
+    if unicode_ptr.is_null() || length == 0 {
+        return String::new();
+    }
+    
+    // TCL's Tcl_UniChar is typically u16 (UTF-16)
+    // Create a slice of u16 values
+    let unicode_slice = std::slice::from_raw_parts(unicode_ptr as *const u16, length as usize);
+    
+    // Convert UTF-16 to String
+    String::from_utf16_lossy(unicode_slice)
 }
 
 #[no_mangle]
@@ -221,6 +251,78 @@ unsafe fn register_commands(interp: *mut Tcl_Interp) {
         ptr::null_mut(),
         None,
     );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::calendar\0".as_ptr() as *const c_char,
+        Some(calendar_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::style::create\0".as_ptr() as *const c_char,
+        Some(style_create_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::style::get\0".as_ptr() as *const c_char,
+        Some(style_get_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::list::state::create\0".as_ptr() as *const c_char,
+        Some(list_state_create_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::list::state::select\0".as_ptr() as *const c_char,
+        Some(list_state_select_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::list::stateful\0".as_ptr() as *const c_char,
+        Some(list_stateful_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::table::state::create\0".as_ptr() as *const c_char,
+        Some(table_state_create_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::table::state::select\0".as_ptr() as *const c_char,
+        Some(table_state_select_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::table::stateful\0".as_ptr() as *const c_char,
+        Some(table_stateful_cmd),
+        ptr::null_mut(),
+        None,
+    );
 }
 
 extern "C" fn init_cmd(
@@ -321,15 +423,13 @@ extern "C" fn draw_cmd(
         }
         
         let text_obj = *objv.offset(1);
-        let text_ptr = Tcl_GetString(text_obj);
-        let text_cstr = CStr::from_ptr(text_ptr);
-        let text = text_cstr.to_string_lossy();
+        let text = tcl_obj_to_string(text_obj);
         
         let mut terminal_guard = TERMINAL.lock().unwrap();
         if let Some(ref mut terminal) = *terminal_guard {
             if terminal.draw(|f| {
                 let size = f.size();
-                let paragraph = Paragraph::new(text.as_ref())
+                let paragraph = Paragraph::new(text.as_str())
                     .block(Block::default().borders(Borders::ALL))
                     .wrap(Wrap { trim: true });
                 f.render_widget(paragraph, size);
@@ -408,16 +508,12 @@ extern "C" fn list_cmd(
         let mut items: Vec<String> = Vec::new();
         for i in 0..item_count {
             let item_obj = *items_ptr.offset(i as isize);
-            let item_ptr = Tcl_GetString(item_obj);
-            let item_cstr = CStr::from_ptr(item_ptr);
-            items.push(item_cstr.to_string_lossy().to_string());
+            items.push(tcl_obj_to_string(item_obj));
         }
         
         let title = if objc >= 3 {
             let title_obj = *objv.offset(2);
-            let title_ptr = Tcl_GetString(title_obj);
-            let title_cstr = CStr::from_ptr(title_ptr);
-            title_cstr.to_string_lossy().to_string()
+            tcl_obj_to_string(title_obj)
         } else {
             "List".to_string()
         };
@@ -487,9 +583,7 @@ extern "C" fn table_cmd(
             let mut row_strings: Vec<String> = Vec::new();
             for j in 0..cell_count {
                 let cell_obj = *cells_ptr.offset(j as isize);
-                let cell_ptr = Tcl_GetString(cell_obj);
-                let cell_cstr = CStr::from_ptr(cell_ptr);
-                row_strings.push(cell_cstr.to_string_lossy().to_string());
+                row_strings.push(tcl_obj_to_string(cell_obj));
             }
             all_cell_strings.push(row_strings);
         }
@@ -1609,6 +1703,618 @@ extern "C" fn wait_event_cmd(
         }
     }
 }
+
+// ============================================================================
+// CALENDAR WIDGET
+// ============================================================================
+
+extern "C" fn calendar_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 3 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::calendar year month ?selected_day? ?title?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        // Parse year
+        let year_obj = *objv.offset(1);
+        let year_ptr = Tcl_GetString(year_obj);
+        let year_str = CStr::from_ptr(year_ptr).to_string_lossy();
+        let year: i32 = match year_str.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid year value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        // Parse month (1-12)
+        let month_obj = *objv.offset(2);
+        let month_ptr = Tcl_GetString(month_obj);
+        let month_str = CStr::from_ptr(month_ptr).to_string_lossy();
+        let month_num: u8 = match month_str.parse() {
+            Ok(v) if v >= 1 && v <= 12 => v,
+            _ => {
+                set_tcl_result_string(interp, "Invalid month value (must be 1-12)");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let month = match month_num {
+            1 => Month::January,
+            2 => Month::February,
+            3 => Month::March,
+            4 => Month::April,
+            5 => Month::May,
+            6 => Month::June,
+            7 => Month::July,
+            8 => Month::August,
+            9 => Month::September,
+            10 => Month::October,
+            11 => Month::November,
+            12 => Month::December,
+            _ => Month::January,
+        };
+        
+        // Parse optional selected day
+        let selected_date = if objc >= 4 {
+            let day_obj = *objv.offset(3);
+            let day_ptr = Tcl_GetString(day_obj);
+            let day_str = CStr::from_ptr(day_ptr).to_string_lossy();
+            if let Ok(day) = day_str.parse::<u8>() {
+                Date::from_calendar_date(year, month, day).ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        
+        // Parse optional title
+        let title = if objc >= 5 {
+            let title_obj = *objv.offset(4);
+            let title_ptr = Tcl_GetString(title_obj);
+            let title_cstr = CStr::from_ptr(title_ptr);
+            Some(title_cstr.to_string_lossy().to_string())
+        } else {
+            None
+        };
+        
+        // Create calendar widget
+        let date = Date::from_calendar_date(year, month, 1).unwrap_or_else(|_| {
+            OffsetDateTime::now_utc().date()
+        });
+        
+        let mut calendar = Monthly::new(date, CalendarEventStore::default())
+            .show_month_header(Style::default().add_modifier(Modifier::BOLD))
+            .show_weekdays_header(Style::default().add_modifier(Modifier::ITALIC));
+        
+        if let Some(sel_date) = selected_date {
+            calendar = calendar.show_surrounding(Style::default().fg(Color::DarkGray));
+        }
+        
+        // Wrap in block if title provided
+        if let Some(ref t) = title {
+            calendar = calendar.block(Block::default().borders(Borders::ALL).title(t.as_str()));
+        }
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(calendar, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render calendar");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+// ============================================================================
+// STYLING SYSTEM
+// ============================================================================
+
+extern "C" fn style_create_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::style::create name ?fg? ?bg? ?modifiers?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        // Parse style name
+        let name_obj = *objv.offset(1);
+        let name_ptr = Tcl_GetString(name_obj);
+        let name = CStr::from_ptr(name_ptr).to_string_lossy().to_string();
+        
+        let mut style = Style::default();
+        
+        // Parse optional foreground color
+        if objc >= 3 {
+            let fg_obj = *objv.offset(2);
+            let fg_ptr = Tcl_GetString(fg_obj);
+            let fg_str = CStr::from_ptr(fg_ptr).to_string_lossy().to_lowercase();
+            if let Some(color) = parse_color(&fg_str) {
+                style = style.fg(color);
+            }
+        }
+        
+        // Parse optional background color
+        if objc >= 4 {
+            let bg_obj = *objv.offset(3);
+            let bg_ptr = Tcl_GetString(bg_obj);
+            let bg_str = CStr::from_ptr(bg_ptr).to_string_lossy().to_lowercase();
+            if let Some(color) = parse_color(&bg_str) {
+                style = style.bg(color);
+            }
+        }
+        
+        // Parse optional modifiers
+        if objc >= 5 {
+            let mod_obj = *objv.offset(4);
+            let mod_ptr = Tcl_GetString(mod_obj);
+            let mod_str = CStr::from_ptr(mod_ptr).to_string_lossy().to_lowercase();
+            
+            for modifier in mod_str.split('|') {
+                match modifier.trim() {
+                    "bold" => style = style.add_modifier(Modifier::BOLD),
+                    "italic" => style = style.add_modifier(Modifier::ITALIC),
+                    "underlined" => style = style.add_modifier(Modifier::UNDERLINED),
+                    "dim" => style = style.add_modifier(Modifier::DIM),
+                    "reversed" => style = style.add_modifier(Modifier::REVERSED),
+                    "crossed_out" => style = style.add_modifier(Modifier::CROSSED_OUT),
+                    _ => {}
+                }
+            }
+        }
+        
+        // Store style
+        let mut styles = STYLES.lock().unwrap();
+        styles.insert(name.clone(), style);
+        
+        set_tcl_result_string(interp, &name);
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn style_get_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::style::get name\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let name_obj = *objv.offset(1);
+        let name_ptr = Tcl_GetString(name_obj);
+        let name = CStr::from_ptr(name_ptr).to_string_lossy();
+        
+        let styles = STYLES.lock().unwrap();
+        if styles.contains_key(name.as_ref()) {
+            set_tcl_result_string(interp, &name);
+        } else {
+            set_tcl_result_string(interp, "Style not found");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+fn parse_color(color_str: &str) -> Option<Color> {
+    match color_str {
+        "black" => Some(Color::Black),
+        "red" => Some(Color::Red),
+        "green" => Some(Color::Green),
+        "yellow" => Some(Color::Yellow),
+        "blue" => Some(Color::Blue),
+        "magenta" => Some(Color::Magenta),
+        "cyan" => Some(Color::Cyan),
+        "gray" | "grey" => Some(Color::Gray),
+        "darkgray" | "darkgrey" => Some(Color::DarkGray),
+        "lightred" => Some(Color::LightRed),
+        "lightgreen" => Some(Color::LightGreen),
+        "lightyellow" => Some(Color::LightYellow),
+        "lightblue" => Some(Color::LightBlue),
+        "lightmagenta" => Some(Color::LightMagenta),
+        "lightcyan" => Some(Color::LightCyan),
+        "white" => Some(Color::White),
+        _ => None,
+    }
+}
+
+// ============================================================================
+// STATEFUL WIDGETS - LIST
+// ============================================================================
+
+extern "C" fn list_state_create_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::list::state::create state_id\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let state_id_obj = *objv.offset(1);
+        let state_id_ptr = Tcl_GetString(state_id_obj);
+        let state_id = CStr::from_ptr(state_id_ptr).to_string_lossy().to_string();
+        
+        let mut states = WIDGET_STATES.lock().unwrap();
+        states.insert(state_id.clone(), WidgetState::List { selected: None });
+        
+        set_tcl_result_string(interp, &state_id);
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn list_state_select_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 3 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::list::state::select state_id index\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let state_id_obj = *objv.offset(1);
+        let state_id_ptr = Tcl_GetString(state_id_obj);
+        let state_id = CStr::from_ptr(state_id_ptr).to_string_lossy();
+        
+        let index_obj = *objv.offset(2);
+        let index_ptr = Tcl_GetString(index_obj);
+        let index_str = CStr::from_ptr(index_ptr).to_string_lossy();
+        let index: usize = match index_str.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid index value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let mut states = WIDGET_STATES.lock().unwrap();
+        if let Some(state) = states.get_mut(state_id.as_ref()) {
+            if let WidgetState::List { ref mut selected } = state {
+                *selected = Some(index);
+            }
+        } else {
+            set_tcl_result_string(interp, "State not found");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn list_stateful_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 3 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::list::stateful items state_id ?title? ?style_name?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        // Parse items
+        let items_obj = *objv.offset(1);
+        let mut item_count: c_int = 0;
+        let mut items_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+        
+        if Tcl_ListObjGetElements(interp, items_obj, &mut item_count, &mut items_ptr) == TCL_ERROR as c_int {
+            set_tcl_result_string(interp, "Invalid list format");
+            return TCL_ERROR as c_int;
+        }
+        
+        let mut items: Vec<String> = Vec::new();
+        for i in 0..item_count {
+            let item_obj = *items_ptr.offset(i as isize);
+            items.push(tcl_obj_to_string(item_obj));
+        }
+        
+        // Parse state_id
+        let state_id_obj = *objv.offset(2);
+        let state_id = tcl_obj_to_string(state_id_obj);
+        
+        // Get selected index from state
+        let states = WIDGET_STATES.lock().unwrap();
+        let selected_idx = if let Some(state) = states.get(state_id.as_str()) {
+            if let WidgetState::List { selected } = state {
+                *selected
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        drop(states);
+        
+        // Parse optional title
+        let title = if objc >= 4 {
+            let title_obj = *objv.offset(3);
+            tcl_obj_to_string(title_obj)
+        } else {
+            "List".to_string()
+        };
+        
+        // Parse optional style
+        let highlight_style = if objc >= 5 {
+            let style_name_obj = *objv.offset(4);
+            let style_name = tcl_obj_to_string(style_name_obj);
+            
+            let styles = STYLES.lock().unwrap();
+            styles.get(style_name.as_str()).cloned().unwrap_or_else(|| {
+                Style::default().add_modifier(Modifier::BOLD).fg(Color::Yellow)
+            })
+        } else {
+            Style::default().add_modifier(Modifier::BOLD).fg(Color::Yellow)
+        };
+        
+        // Create list items with highlighting
+        let list_items: Vec<ListItem> = items.iter().enumerate().map(|(idx, s)| {
+            if Some(idx) == selected_idx {
+                ListItem::new(format!("> {}", s))
+            } else {
+                ListItem::new(format!("  {}", s))
+            }
+        }).collect();
+        
+        let list = List::new(list_items)
+            .block(Block::default().borders(Borders::ALL).title(title.as_str()))
+            .highlight_style(highlight_style);
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(list, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render list");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+// ============================================================================
+// STATEFUL WIDGETS - TABLE
+// ============================================================================
+
+extern "C" fn table_state_create_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::table::state::create state_id\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let state_id_obj = *objv.offset(1);
+        let state_id_ptr = Tcl_GetString(state_id_obj);
+        let state_id = CStr::from_ptr(state_id_ptr).to_string_lossy().to_string();
+        
+        let mut states = WIDGET_STATES.lock().unwrap();
+        states.insert(state_id.clone(), WidgetState::Table { selected: None, offset: 0 });
+        
+        set_tcl_result_string(interp, &state_id);
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn table_state_select_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 3 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::table::state::select state_id index\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let state_id_obj = *objv.offset(1);
+        let state_id_ptr = Tcl_GetString(state_id_obj);
+        let state_id = CStr::from_ptr(state_id_ptr).to_string_lossy();
+        
+        let index_obj = *objv.offset(2);
+        let index_ptr = Tcl_GetString(index_obj);
+        let index_str = CStr::from_ptr(index_ptr).to_string_lossy();
+        let index: usize = match index_str.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid index value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let mut states = WIDGET_STATES.lock().unwrap();
+        if let Some(state) = states.get_mut(state_id.as_ref()) {
+            if let WidgetState::Table { ref mut selected, .. } = state {
+                *selected = Some(index);
+            }
+        } else {
+            set_tcl_result_string(interp, "State not found");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn table_stateful_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 3 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::table::stateful rows state_id ?title? ?style_name?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        // Parse rows
+        let rows_obj = *objv.offset(1);
+        let mut row_count: c_int = 0;
+        let mut rows_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+        
+        if Tcl_ListObjGetElements(interp, rows_obj, &mut row_count, &mut rows_ptr) == TCL_ERROR as c_int {
+            set_tcl_result_string(interp, "Invalid rows list format");
+            return TCL_ERROR as c_int;
+        }
+        
+        let mut table_rows: Vec<Row> = Vec::new();
+        let mut first_row_cell_count: usize = 0;
+        let mut all_cell_strings: Vec<Vec<String>> = Vec::new();
+        
+        for i in 0..row_count {
+            let row_obj = *rows_ptr.offset(i as isize);
+            let mut cell_count: c_int = 0;
+            let mut cells_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+            
+            if Tcl_ListObjGetElements(interp, row_obj, &mut cell_count, &mut cells_ptr) == TCL_ERROR as c_int {
+                set_tcl_result_string(interp, &format!("Invalid row {} format", i));
+                return TCL_ERROR as c_int;
+            }
+            
+            if i == 0 {
+                first_row_cell_count = cell_count as usize;
+            }
+            
+            let mut row_strings: Vec<String> = Vec::new();
+            for j in 0..cell_count {
+                let cell_obj = *cells_ptr.offset(j as isize);
+                row_strings.push(tcl_obj_to_string(cell_obj));
+            }
+            all_cell_strings.push(row_strings);
+        }
+        
+        // Parse state_id
+        let state_id_obj = *objv.offset(2);
+        let state_id = tcl_obj_to_string(state_id_obj);
+        
+        // Get selected index from state
+        let states = WIDGET_STATES.lock().unwrap();
+        let selected_idx = if let Some(state) = states.get(state_id.as_str()) {
+            if let WidgetState::Table { selected, .. } = state {
+                *selected
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        drop(states);
+        
+        // Parse optional title
+        let title = if objc >= 4 {
+            let title_obj = *objv.offset(3);
+            tcl_obj_to_string(title_obj)
+        } else {
+            "Table".to_string()
+        };
+        
+        // Parse optional style
+        let highlight_style = if objc >= 5 {
+            let style_name_obj = *objv.offset(4);
+            let style_name = tcl_obj_to_string(style_name_obj);
+            
+            let styles = STYLES.lock().unwrap();
+            styles.get(style_name.as_str()).cloned().unwrap_or_else(|| {
+                Style::default().add_modifier(Modifier::BOLD).fg(Color::Yellow)
+            })
+        } else {
+            Style::default().add_modifier(Modifier::BOLD).fg(Color::Yellow)
+        };
+        
+        // Create rows with highlighting
+        for (idx, row_strings) in all_cell_strings.iter().enumerate() {
+            let cells: Vec<Cell> = row_strings.iter().map(|s| Cell::from(s.as_str())).collect();
+            let row = if Some(idx) == selected_idx {
+                Row::new(cells).style(highlight_style)
+            } else {
+                Row::new(cells)
+            };
+            table_rows.push(row);
+        }
+        
+        let widths = if first_row_cell_count == 0 {
+            vec![]
+        } else {
+            vec![Constraint::Percentage(100 / first_row_cell_count as u16); first_row_cell_count]
+        };
+        
+        let header = if first_row_cell_count > 0 {
+            let header_cells: Vec<Cell> = (0..first_row_cell_count)
+                .map(|i| Cell::from(format!("Column {}", i + 1)))
+                .collect();
+            Some(Row::new(header_cells).style(Style::default().add_modifier(Modifier::BOLD)))
+        } else {
+            None
+        };
+        
+        let mut table = Table::new(table_rows, widths)
+            .block(Block::default().borders(Borders::ALL).title(title.as_str()));
+        if let Some(h) = header {
+            table = table.header(h);
+        }
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                f.render_widget(table, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to render table");
+                return TCL_ERROR as c_int;
+            }
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized. Call ratatui::init first.");
+            return TCL_ERROR as c_int;
+        }
+        
+        TCL_OK as c_int
+    }
+}
+
+// ============================================================================
+// HELPER FUNCTIONS
+// ============================================================================
 
 fn format_mouse_event(mouse_event: &MouseEvent) -> String {
     let col = mouse_event.column;
