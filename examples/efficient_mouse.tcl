@@ -40,18 +40,18 @@ while {$running} {
     set event [ratatui::wait_event]
     
     incr eventCount
-    set parts [split $event "|"]
-    set type [lindex $parts 0]
+    # Event is a TCL list
+    set type [lindex $event 0]
     
     if {$type eq "key"} {
-        set key [lindex $parts 1]
+        set key [lindex $event 1]
         set lastEvent "Key: $key"
         
         if {$key eq "q" || $key eq "Ctrl+c"} {
             set running 0
         }
     } elseif {$type eq "mouse"} {
-        set data [lrange $parts 1 end]
+        set data [lrange $event 1 end]
         set lastEvent "Mouse: $data"
     }
     

@@ -78,11 +78,11 @@ while {$running} {
     set event [ratatui::poll_event 50]
     
     if {$event != ""} {
-        set parts [split $event "|"]
-        set type [lindex $parts 0]
+        # Event is a TCL list
+        set type [lindex $event 0]
         
         if {$type eq "key"} {
-            set key [lindex $parts 1]
+            set key [lindex $event 1]
             set needsRedraw 1
             
             # Handle special keys

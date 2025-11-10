@@ -76,9 +76,9 @@ while {$running} {
     set event [ratatui::poll_event 50]
     
     if {$event != ""} {
-        set parts [split $event "|"]
-        if {[lindex $parts 0] eq "key"} {
-            set key [lindex $parts 1]
+        # Event is a TCL list
+        if {[lindex $event 0] eq "key"} {
+            set key [lindex $event 1]
             set currentFieldName [lindex $fields $currentField]
             
             if {$key eq "Tab" || $key eq "Down"} {

@@ -42,9 +42,9 @@ while {$running} {
     # BLOCKS until event arrives - no polling, no CPU waste!
     set event [ratatui::wait_event]
     
-    set parts [split $event "|"]
-    if {[lindex $parts 0] eq "key"} {
-        set key [lindex $parts 1]
+    # Event is a TCL list
+    if {[lindex $event 0] eq "key"} {
+        set key [lindex $event 1]
         
         if {$key eq "Enter"} {
             if {$input ne ""} {

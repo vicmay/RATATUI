@@ -1559,8 +1559,10 @@ extern "C" fn poll_event_cmd(
                 Ok(Event::Key(key_event)) if key_event.kind == KeyEventKind::Press => {
                     let key_str = format_key_event(&key_event);
                     if !key_str.is_empty() {
-                        // Return "key|<keyname>" using | as delimiter to avoid issues with space
-                        set_tcl_result_string(interp, &format!("key|{}", key_str));
+                        // Return as TCL list: {key <keyname>}
+                        // TCL lists handle all characters including spaces properly
+                        let list_str = format!("key {{{}}}", key_str);
+                        set_tcl_result_string(interp, &list_str);
                         return TCL_OK as c_int;
                     }
                 }
@@ -1595,7 +1597,9 @@ extern "C" fn wait_event_cmd(
                 Ok(Event::Key(key_event)) if key_event.kind == KeyEventKind::Press => {
                     let key_str = format_key_event(&key_event);
                     if !key_str.is_empty() {
-                        set_tcl_result_string(interp, &format!("key|{}", key_str));
+                        // Return as TCL list: {key <keyname>}
+                        let list_str = format!("key {{{}}}", key_str);
+                        set_tcl_result_string(interp, &list_str);
                         return TCL_OK as c_int;
                     }
                 }

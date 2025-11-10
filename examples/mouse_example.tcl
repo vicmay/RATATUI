@@ -42,9 +42,9 @@ while {$running} {
     set event [ratatui::poll_event 100]
     
     if {$event != ""} {
-        set parts [split $event "|"]
-        set type [lindex $parts 0]
-        set data [lrange $parts 1 end]
+        # Event is a TCL list
+        set type [lindex $event 0]
+        set data [lrange $event 1 end]
         
         if {$type eq "key"} {
             set key [lindex $data 0]
