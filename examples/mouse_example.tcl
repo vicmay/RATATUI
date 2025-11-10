@@ -42,7 +42,7 @@ while {$running} {
     set event [ratatui::poll_event 100]
     
     if {$event != ""} {
-        set parts [split $event]
+        set parts [split $event "|"]
         set type [lindex $parts 0]
         set data [lrange $parts 1 end]
         

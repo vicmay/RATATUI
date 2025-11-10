@@ -62,7 +62,9 @@ while {$running} {
     set event [ratatui::poll_event 50]
     
     if {$event != ""} {
-        set parts [split $event]
+	    puts "event is $event"
+        set parts [split $event |]
+	puts "parts $parts"
         if {[lindex $parts 0] eq "key"} {
             set key [lindex $parts 1]
             

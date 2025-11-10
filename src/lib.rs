@@ -208,6 +208,14 @@ unsafe fn register_commands(interp: *mut Tcl_Interp) {
     
     Tcl_CreateObjCommand(
         interp,
+        b"ratatui::wait_event\0".as_ptr() as *const c_char,
+        Some(wait_event_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
         b"ratatui::chart\0".as_ptr() as *const c_char,
         Some(chart_cmd),
         ptr::null_mut(),
@@ -1551,8 +1559,8 @@ extern "C" fn poll_event_cmd(
                 Ok(Event::Key(key_event)) if key_event.kind == KeyEventKind::Press => {
                     let key_str = format_key_event(&key_event);
                     if !key_str.is_empty() {
-                        // Return "key <keyname>"
-                        set_tcl_result_string(interp, &format!("key {}", key_str));
+                        // Return "key|<keyname>" using | as delimiter to avoid issues with space
+                        set_tcl_result_string(interp, &format!("key|{}", key_str));
                         return TCL_OK as c_int;
                     }
                 }
@@ -1564,6 +1572,37 @@ extern "C" fn poll_event_cmd(
         // No event found - return empty result
         set_tcl_result_string(interp, "");
         TCL_OK as c_int
+    }
+}
+
+extern "C" fn wait_event_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    _objc: c_int,
+    _objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        // Block until an event arrives (no timeout)
+        loop {
+            match read_event() {
+                Ok(Event::Mouse(mouse_event)) => {
+                    let mouse_str = format_mouse_event(&mouse_event);
+                    if !mouse_str.is_empty() {
+                        set_tcl_result_string(interp, &format!("mouse {}", mouse_str));
+                        return TCL_OK as c_int;
+                    }
+                }
+                Ok(Event::Key(key_event)) if key_event.kind == KeyEventKind::Press => {
+                    let key_str = format_key_event(&key_event);
+                    if !key_str.is_empty() {
+                        set_tcl_result_string(interp, &format!("key|{}", key_str));
+                        return TCL_OK as c_int;
+                    }
+                }
+                Ok(_) => {} // Ignore other events, keep waiting
+                Err(_) => {} // Ignore errors, keep waiting
+            }
+        }
     }
 }
 
@@ -1617,60 +1656,37 @@ fn format_mouse_event(mouse_event: &MouseEvent) -> String {
 fn format_key_event(key_event: &KeyEvent) -> String {
     let has_ctrl = key_event.modifiers.contains(KeyModifiers::CONTROL);
     let has_alt = key_event.modifiers.contains(KeyModifiers::ALT);
+    let has_shift = key_event.modifiers.contains(KeyModifiers::SHIFT);
+    
+    // DEBUG: Log space key specifically
+    if let KeyCode::Char(' ') = key_event.code {
+        eprintln!("DEBUG: Space key detected! modifiers={:?}", key_event.modifiers);
+    }
     
     match key_event.code {
         KeyCode::Char(c) => {
-            // CRITICAL: Validate that this is a single, valid character
-            // First check: must be valid UTF-8 (Rust char is always valid UTF-8)
-            // Second check: must be ASCII for simplicity and safety
-            if !c.is_ascii() {
-                return String::new();
-            }
+            eprintln!("DEBUG format_key_event: char='{}' byte={} ctrl={} alt={} shift={}", 
+                     c, c as u32, has_ctrl, has_alt, has_shift);
             
-            let byte_val = c as u8;
-            
-            // Reject ESC (0x1B) - this should be KeyCode::Esc
-            if byte_val == 0x1B {
-                return String::new();
-            }
-            
-            // Handle Ctrl+C specially
-            if has_ctrl && (byte_val == 3 || c == 'c' || c == 'C') {
+            // Handle Ctrl+C specially for exit
+            if has_ctrl && (c == 'c' || c == 'C') {
                 return "Ctrl+c".to_string();
             }
             
-            // Reject control characters (0-31) unless they're Ctrl+letter combinations
-            if byte_val < 32 {
-                if has_ctrl && byte_val >= 1 && byte_val <= 26 {
-                    // Valid Ctrl+letter combination
-                    let letter = (b'a' + byte_val - 1) as char;
-                    return format!("Ctrl+{}", letter);
-                } else {
-                    // Reject other control characters
-                    return String::new();
-                }
-            }
-            
-            // Only accept standard printable ASCII (32-126)
-            if byte_val > 126 {
-                return String::new();
-            }
-            
-            // Build result string
-            let mut result = String::new();
+            // Handle other Ctrl combinations
             if has_ctrl {
-                result.push_str("Ctrl+");
+                return format!("Ctrl+{}", c);
             }
+            
+            // Handle Alt combinations
             if has_alt {
-                result.push_str("Alt+");
-            }
-            result.push(c);
-            
-            // Validate result is ASCII and reasonable length
-            if !result.is_ascii() || result.len() > 20 {
-                return String::new();
+                return format!("Alt+{}", c);
             }
             
+            // Regular character - just return it as-is
+            // Rust char is always valid UTF-8, so no validation needed
+            let result = c.to_string();
+            eprintln!("DEBUG format_key_event: returning '{}'", result);
             result
         }
         KeyCode::Backspace => {

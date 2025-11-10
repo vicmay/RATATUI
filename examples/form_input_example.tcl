@@ -76,7 +76,7 @@ while {$running} {
     set event [ratatui::poll_event 50]
     
     if {$event != ""} {
-        set parts [split $event]
+        set parts [split $event "|"]
         if {[lindex $parts 0] eq "key"} {
             set key [lindex $parts 1]
             set currentFieldName [lindex $fields $currentField]
