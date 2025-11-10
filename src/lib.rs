@@ -2076,24 +2076,27 @@ extern "C" fn list_stateful_cmd(
             Style::default().add_modifier(Modifier::BOLD).fg(Color::Yellow)
         };
         
-        // Create list items with highlighting
-        let list_items: Vec<ListItem> = items.iter().enumerate().map(|(idx, s)| {
-            if Some(idx) == selected_idx {
-                ListItem::new(format!("> {}", s))
-            } else {
-                ListItem::new(format!("  {}", s))
-            }
+        // Create list items
+        let list_items: Vec<ListItem> = items.iter().map(|s| {
+            ListItem::new(s.as_str())
         }).collect();
         
         let list = List::new(list_items)
             .block(Block::default().borders(Borders::ALL).title(title.as_str()))
-            .highlight_style(highlight_style);
+            .highlight_style(highlight_style)
+            .highlight_symbol("> ");
+        
+        // Create a ListState for rendering
+        let mut list_state = ratatui::widgets::ListState::default();
+        if let Some(idx) = selected_idx {
+            list_state.select(Some(idx));
+        }
         
         let mut terminal_guard = TERMINAL.lock().unwrap();
         if let Some(ref mut terminal) = *terminal_guard {
             if terminal.draw(|f| {
                 let size = f.size();
-                f.render_widget(list, size);
+                f.render_stateful_widget(list, size, &mut list_state);
             }).is_err() {
                 set_tcl_result_string(interp, "Failed to render list");
                 return TCL_ERROR as c_int;
@@ -2262,15 +2265,10 @@ extern "C" fn table_stateful_cmd(
             Style::default().add_modifier(Modifier::BOLD).fg(Color::Yellow)
         };
         
-        // Create rows with highlighting
-        for (idx, row_strings) in all_cell_strings.iter().enumerate() {
+        // Create rows
+        for row_strings in all_cell_strings.iter() {
             let cells: Vec<Cell> = row_strings.iter().map(|s| Cell::from(s.as_str())).collect();
-            let row = if Some(idx) == selected_idx {
-                Row::new(cells).style(highlight_style)
-            } else {
-                Row::new(cells)
-            };
-            table_rows.push(row);
+            table_rows.push(Row::new(cells));
         }
         
         let widths = if first_row_cell_count == 0 {
@@ -2289,16 +2287,24 @@ extern "C" fn table_stateful_cmd(
         };
         
         let mut table = Table::new(table_rows, widths)
-            .block(Block::default().borders(Borders::ALL).title(title.as_str()));
+            .block(Block::default().borders(Borders::ALL).title(title.as_str()))
+            .highlight_style(highlight_style)
+            .highlight_symbol(">> ");
         if let Some(h) = header {
             table = table.header(h);
+        }
+        
+        // Create a TableState for rendering
+        let mut table_state = ratatui::widgets::TableState::default();
+        if let Some(idx) = selected_idx {
+            table_state.select(Some(idx));
         }
         
         let mut terminal_guard = TERMINAL.lock().unwrap();
         if let Some(ref mut terminal) = *terminal_guard {
             if terminal.draw(|f| {
                 let size = f.size();
-                f.render_widget(table, size);
+                f.render_stateful_widget(table, size, &mut table_state);
             }).is_err() {
                 set_tcl_result_string(interp, "Failed to render table");
                 return TCL_ERROR as c_int;
