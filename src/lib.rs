@@ -7,12 +7,14 @@ use tcl_sys::*;
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 use ratatui::widgets::calendar::{Monthly, CalendarEventStore};
+use ratatui::widgets::canvas::{self, Canvas};
 use crossterm::execute;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind, MouseButton, EnableMouseCapture, DisableMouseCapture};
 use crossterm::event::read as read_event;
 use std::io::{self, stdout, Write};
 use std::time::Duration;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use time::{Date, Month, OffsetDateTime};
 
@@ -20,6 +22,23 @@ lazy_static::lazy_static! {
     static ref TERMINAL: Mutex<Option<Terminal<CrosstermBackend<io::Stdout>>>> = Mutex::new(None);
     static ref STYLES: Mutex<HashMap<String, Style>> = Mutex::new(HashMap::new());
     static ref WIDGET_STATES: Mutex<HashMap<String, WidgetState>> = Mutex::new(HashMap::new());
+    static ref CANVAS_STATES: Mutex<HashMap<String, CanvasState>> = Mutex::new(HashMap::new());
+}
+
+// Canvas state storage
+#[derive(Clone)]
+struct CanvasState {
+    x_bounds: [f64; 2],
+    y_bounds: [f64; 2],
+    shapes: Vec<CanvasShape>,
+}
+
+#[derive(Clone)]
+enum CanvasShape {
+    Line { x1: f64, y1: f64, x2: f64, y2: f64, color: Color },
+    Rectangle { x: f64, y: f64, width: f64, height: f64, color: Color },
+    Circle { x: f64, y: f64, radius: f64, color: Color },
+    Points { points: Vec<(f64, f64)>, color: Color },
 }
 
 // Widget state storage
@@ -323,6 +342,62 @@ unsafe fn register_commands(interp: *mut Tcl_Interp) {
         ptr::null_mut(),
         None,
     );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::canvas::create\0".as_ptr() as *const c_char,
+        Some(canvas_create_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::canvas::line\0".as_ptr() as *const c_char,
+        Some(canvas_line_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::canvas::rectangle\0".as_ptr() as *const c_char,
+        Some(canvas_rectangle_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::canvas::circle\0".as_ptr() as *const c_char,
+        Some(canvas_circle_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::canvas::points\0".as_ptr() as *const c_char,
+        Some(canvas_points_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::canvas::clear\0".as_ptr() as *const c_char,
+        Some(canvas_clear_cmd),
+        ptr::null_mut(),
+        None,
+    );
+    
+    Tcl_CreateObjCommand(
+        interp,
+        b"ratatui::canvas::render\0".as_ptr() as *const c_char,
+        Some(canvas_render_cmd),
+        ptr::null_mut(),
+        None,
+    );
 }
 
 extern "C" fn init_cmd(
@@ -334,8 +409,12 @@ extern "C" fn init_cmd(
     unsafe {
         // CRITICAL: Flush stdin's buffer BEFORE entering raw mode
         // This clears any garbage data from TCL or shell
-        let stdin_fd = io::stdin().as_raw_fd();
-        libc::tcflush(stdin_fd, libc::TCIFLUSH);
+        // Note: Only available on Unix platforms
+        #[cfg(unix)]
+        {
+            let stdin_fd = io::stdin().as_raw_fd();
+            libc::tcflush(stdin_fd, libc::TCIFLUSH);
+        }
         
         // Enter alternate screen FIRST, before raw mode
         if execute!(stdout(), EnterAlternateScreen).is_err() {
@@ -363,7 +442,11 @@ extern "C" fn init_cmd(
         }
         
         // Flush stdin again after entering raw mode
-        libc::tcflush(stdin_fd, libc::TCIFLUSH);
+        #[cfg(unix)]
+        {
+            let stdin_fd = io::stdin().as_raw_fd();
+            libc::tcflush(stdin_fd, libc::TCIFLUSH);
+        }
         
         // Give everything time to stabilize
         std::thread::sleep(Duration::from_millis(200));
@@ -374,7 +457,11 @@ extern "C" fn init_cmd(
         }
         
         // Final flush to be absolutely sure
-        libc::tcflush(stdin_fd, libc::TCIFLUSH);
+        #[cfg(unix)]
+        {
+            let stdin_fd = io::stdin().as_raw_fd();
+            libc::tcflush(stdin_fd, libc::TCIFLUSH);
+        }
         
         let backend = CrosstermBackend::new(stdout());
         match Terminal::new(backend) {
@@ -2443,6 +2530,521 @@ fn format_key_event(key_event: &KeyEvent) -> String {
         KeyCode::KeypadBegin => String::new(),
         KeyCode::Media(_) => String::new(),
         KeyCode::Modifier(_) => String::new(),
+    }
+}
+
+// Canvas commands
+extern "C" fn canvas_create_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 6 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::canvas::create canvas_id x_min x_max y_min y_max\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let canvas_id_obj = *objv.offset(1);
+        let canvas_id_ptr = Tcl_GetString(canvas_id_obj);
+        let canvas_id = CStr::from_ptr(canvas_id_ptr).to_string_lossy().to_string();
+        
+        // Parse bounds
+        let x_min_obj = *objv.offset(2);
+        let x_min_ptr = Tcl_GetString(x_min_obj);
+        let x_min: f64 = match CStr::from_ptr(x_min_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid x_min value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let x_max_obj = *objv.offset(3);
+        let x_max_ptr = Tcl_GetString(x_max_obj);
+        let x_max: f64 = match CStr::from_ptr(x_max_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid x_max value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let y_min_obj = *objv.offset(4);
+        let y_min_ptr = Tcl_GetString(y_min_obj);
+        let y_min: f64 = match CStr::from_ptr(y_min_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid y_min value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let y_max_obj = *objv.offset(5);
+        let y_max_ptr = Tcl_GetString(y_max_obj);
+        let y_max: f64 = match CStr::from_ptr(y_max_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid y_max value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let canvas_state = CanvasState {
+            x_bounds: [x_min, x_max],
+            y_bounds: [y_min, y_max],
+            shapes: Vec::new(),
+        };
+        
+        let mut canvas_states = CANVAS_STATES.lock().unwrap();
+        canvas_states.insert(canvas_id, canvas_state);
+        
+        TCL_OK as c_int
+    }
+}
+
+extern "C" fn canvas_line_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 6 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::canvas::line canvas_id x1 y1 x2 y2 ?color?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let canvas_id_obj = *objv.offset(1);
+        let canvas_id_ptr = Tcl_GetString(canvas_id_obj);
+        let canvas_id = CStr::from_ptr(canvas_id_ptr).to_string_lossy().to_string();
+        
+        let x1_obj = *objv.offset(2);
+        let x1_ptr = Tcl_GetString(x1_obj);
+        let x1: f64 = match CStr::from_ptr(x1_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid x1 value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let y1_obj = *objv.offset(3);
+        let y1_ptr = Tcl_GetString(y1_obj);
+        let y1: f64 = match CStr::from_ptr(y1_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid y1 value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let x2_obj = *objv.offset(4);
+        let x2_ptr = Tcl_GetString(x2_obj);
+        let x2: f64 = match CStr::from_ptr(x2_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid x2 value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let y2_obj = *objv.offset(5);
+        let y2_ptr = Tcl_GetString(y2_obj);
+        let y2: f64 = match CStr::from_ptr(y2_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid y2 value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let color = if objc >= 7 {
+            let color_obj = *objv.offset(6);
+            let color_ptr = Tcl_GetString(color_obj);
+            let color_str = CStr::from_ptr(color_ptr).to_string_lossy();
+            match parse_color(&color_str) {
+                Some(c) => c,
+                None => {
+                    set_tcl_result_string(interp, "Invalid color name");
+                    return TCL_ERROR as c_int;
+                }
+            }
+        } else {
+            Color::White
+        };
+        
+        let mut canvas_states = CANVAS_STATES.lock().unwrap();
+        if let Some(canvas_state) = canvas_states.get_mut(&canvas_id) {
+            canvas_state.shapes.push(CanvasShape::Line { x1, y1, x2, y2, color });
+            TCL_OK as c_int
+        } else {
+            set_tcl_result_string(interp, "Canvas not found");
+            TCL_ERROR as c_int
+        }
+    }
+}
+
+extern "C" fn canvas_rectangle_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 6 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::canvas::rectangle canvas_id x y width height ?color?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let canvas_id_obj = *objv.offset(1);
+        let canvas_id_ptr = Tcl_GetString(canvas_id_obj);
+        let canvas_id = CStr::from_ptr(canvas_id_ptr).to_string_lossy().to_string();
+        
+        let x_obj = *objv.offset(2);
+        let x_ptr = Tcl_GetString(x_obj);
+        let x: f64 = match CStr::from_ptr(x_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid x value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let y_obj = *objv.offset(3);
+        let y_ptr = Tcl_GetString(y_obj);
+        let y: f64 = match CStr::from_ptr(y_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid y value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let width_obj = *objv.offset(4);
+        let width_ptr = Tcl_GetString(width_obj);
+        let width: f64 = match CStr::from_ptr(width_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid width value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let height_obj = *objv.offset(5);
+        let height_ptr = Tcl_GetString(height_obj);
+        let height: f64 = match CStr::from_ptr(height_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid height value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let color = if objc >= 7 {
+            let color_obj = *objv.offset(6);
+            let color_ptr = Tcl_GetString(color_obj);
+            let color_str = CStr::from_ptr(color_ptr).to_string_lossy();
+            match parse_color(&color_str) {
+                Some(c) => c,
+                None => {
+                    set_tcl_result_string(interp, "Invalid color name");
+                    return TCL_ERROR as c_int;
+                }
+            }
+        } else {
+            Color::White
+        };
+        
+        let mut canvas_states = CANVAS_STATES.lock().unwrap();
+        if let Some(canvas_state) = canvas_states.get_mut(&canvas_id) {
+            canvas_state.shapes.push(CanvasShape::Rectangle { x, y, width, height, color });
+            TCL_OK as c_int
+        } else {
+            set_tcl_result_string(interp, "Canvas not found");
+            TCL_ERROR as c_int
+        }
+    }
+}
+
+extern "C" fn canvas_circle_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 5 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::canvas::circle canvas_id x y radius ?color?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let canvas_id_obj = *objv.offset(1);
+        let canvas_id_ptr = Tcl_GetString(canvas_id_obj);
+        let canvas_id = CStr::from_ptr(canvas_id_ptr).to_string_lossy().to_string();
+        
+        let x_obj = *objv.offset(2);
+        let x_ptr = Tcl_GetString(x_obj);
+        let x: f64 = match CStr::from_ptr(x_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid x value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let y_obj = *objv.offset(3);
+        let y_ptr = Tcl_GetString(y_obj);
+        let y: f64 = match CStr::from_ptr(y_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid y value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let radius_obj = *objv.offset(4);
+        let radius_ptr = Tcl_GetString(radius_obj);
+        let radius: f64 = match CStr::from_ptr(radius_ptr).to_string_lossy().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                set_tcl_result_string(interp, "Invalid radius value");
+                return TCL_ERROR as c_int;
+            }
+        };
+        
+        let color = if objc >= 6 {
+            let color_obj = *objv.offset(5);
+            let color_ptr = Tcl_GetString(color_obj);
+            let color_str = CStr::from_ptr(color_ptr).to_string_lossy();
+            match parse_color(&color_str) {
+                Some(c) => c,
+                None => {
+                    set_tcl_result_string(interp, "Invalid color name");
+                    return TCL_ERROR as c_int;
+                }
+            }
+        } else {
+            Color::White
+        };
+        
+        let mut canvas_states = CANVAS_STATES.lock().unwrap();
+        if let Some(canvas_state) = canvas_states.get_mut(&canvas_id) {
+            canvas_state.shapes.push(CanvasShape::Circle { x, y, radius, color });
+            TCL_OK as c_int
+        } else {
+            set_tcl_result_string(interp, "Canvas not found");
+            TCL_ERROR as c_int
+        }
+    }
+}
+
+extern "C" fn canvas_points_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 3 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::canvas::points canvas_id points ?color?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let canvas_id_obj = *objv.offset(1);
+        let canvas_id_ptr = Tcl_GetString(canvas_id_obj);
+        let canvas_id = CStr::from_ptr(canvas_id_ptr).to_string_lossy().to_string();
+        
+        // Parse points list
+        let points_obj = *objv.offset(2);
+        let mut point_count: c_int = 0;
+        let mut points_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+        
+        if Tcl_ListObjGetElements(interp, points_obj, &mut point_count, &mut points_ptr) == TCL_ERROR as c_int {
+            set_tcl_result_string(interp, "Invalid points list format");
+            return TCL_ERROR as c_int;
+        }
+        
+        let mut points: Vec<(f64, f64)> = Vec::new();
+        for i in 0..point_count {
+            let point_obj = *points_ptr.offset(i as isize);
+            let mut coord_count: c_int = 0;
+            let mut coord_ptr: *mut *mut Tcl_Obj = ptr::null_mut();
+            
+            if Tcl_ListObjGetElements(interp, point_obj, &mut coord_count, &mut coord_ptr) != TCL_OK as c_int || coord_count != 2 {
+                set_tcl_result_string(interp, &format!("Invalid point format at index {}", i));
+                return TCL_ERROR as c_int;
+            }
+            
+            let x_obj = *coord_ptr.offset(0);
+            let x_ptr = Tcl_GetString(x_obj);
+            let x: f64 = match CStr::from_ptr(x_ptr).to_string_lossy().parse() {
+                Ok(v) => v,
+                Err(_) => {
+                    set_tcl_result_string(interp, &format!("Invalid x value at point {}", i));
+                    return TCL_ERROR as c_int;
+                }
+            };
+            
+            let y_obj = *coord_ptr.offset(1);
+            let y_ptr = Tcl_GetString(y_obj);
+            let y: f64 = match CStr::from_ptr(y_ptr).to_string_lossy().parse() {
+                Ok(v) => v,
+                Err(_) => {
+                    set_tcl_result_string(interp, &format!("Invalid y value at point {}", i));
+                    return TCL_ERROR as c_int;
+                }
+            };
+            
+            points.push((x, y));
+        }
+        
+        let color = if objc >= 4 {
+            let color_obj = *objv.offset(3);
+            let color_ptr = Tcl_GetString(color_obj);
+            let color_str = CStr::from_ptr(color_ptr).to_string_lossy();
+            match parse_color(&color_str) {
+                Some(c) => c,
+                None => {
+                    set_tcl_result_string(interp, "Invalid color name");
+                    return TCL_ERROR as c_int;
+                }
+            }
+        } else {
+            Color::White
+        };
+        
+        let mut canvas_states = CANVAS_STATES.lock().unwrap();
+        if let Some(canvas_state) = canvas_states.get_mut(&canvas_id) {
+            canvas_state.shapes.push(CanvasShape::Points { points, color });
+            TCL_OK as c_int
+        } else {
+            set_tcl_result_string(interp, "Canvas not found");
+            TCL_ERROR as c_int
+        }
+    }
+}
+
+extern "C" fn canvas_clear_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::canvas::clear canvas_id\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let canvas_id_obj = *objv.offset(1);
+        let canvas_id_ptr = Tcl_GetString(canvas_id_obj);
+        let canvas_id = CStr::from_ptr(canvas_id_ptr).to_string_lossy().to_string();
+        
+        let mut canvas_states = CANVAS_STATES.lock().unwrap();
+        if let Some(canvas_state) = canvas_states.get_mut(&canvas_id) {
+            canvas_state.shapes.clear();
+            TCL_OK as c_int
+        } else {
+            set_tcl_result_string(interp, "Canvas not found");
+            TCL_ERROR as c_int
+        }
+    }
+}
+
+extern "C" fn canvas_render_cmd(
+    _client_data: *mut std::ffi::c_void,
+    interp: *mut Tcl_Interp,
+    objc: c_int,
+    objv: *const *mut Tcl_Obj,
+) -> c_int {
+    unsafe {
+        if objc < 2 {
+            set_tcl_result_string(interp, "wrong # args: should be \"ratatui::canvas::render canvas_id ?title?\"");
+            return TCL_ERROR as c_int;
+        }
+        
+        let canvas_id_obj = *objv.offset(1);
+        let canvas_id_ptr = Tcl_GetString(canvas_id_obj);
+        let canvas_id = CStr::from_ptr(canvas_id_ptr).to_string_lossy().to_string();
+        
+        let title = if objc >= 3 {
+            let title_obj = *objv.offset(2);
+            let title_ptr = Tcl_GetString(title_obj);
+            CStr::from_ptr(title_ptr).to_string_lossy().to_string()
+        } else {
+            "Canvas".to_string()
+        };
+        
+        let canvas_states = CANVAS_STATES.lock().unwrap();
+        let canvas_state = match canvas_states.get(&canvas_id) {
+            Some(state) => state.clone(),
+            None => {
+                set_tcl_result_string(interp, "Canvas not found");
+                return TCL_ERROR as c_int;
+            }
+        };
+        drop(canvas_states);
+        
+        let mut terminal_guard = TERMINAL.lock().unwrap();
+        if let Some(ref mut terminal) = *terminal_guard {
+            if terminal.draw(|f| {
+                let size = f.size();
+                
+                let canvas = Canvas::default()
+                    .block(Block::default().borders(Borders::ALL).title(title.as_str()))
+                    .x_bounds(canvas_state.x_bounds)
+                    .y_bounds(canvas_state.y_bounds)
+                    .paint(|ctx| {
+                        for shape in &canvas_state.shapes {
+                            match shape {
+                                CanvasShape::Line { x1, y1, x2, y2, color } => {
+                                    ctx.draw(&canvas::Line {
+                                        x1: *x1,
+                                        y1: *y1,
+                                        x2: *x2,
+                                        y2: *y2,
+                                        color: *color,
+                                    });
+                                }
+                                CanvasShape::Rectangle { x, y, width, height, color } => {
+                                    ctx.draw(&canvas::Rectangle {
+                                        x: *x,
+                                        y: *y,
+                                        width: *width,
+                                        height: *height,
+                                        color: *color,
+                                    });
+                                }
+                                CanvasShape::Circle { x, y, radius, color } => {
+                                    ctx.draw(&canvas::Circle {
+                                        x: *x,
+                                        y: *y,
+                                        radius: *radius,
+                                        color: *color,
+                                    });
+                                }
+                                CanvasShape::Points { points, color } => {
+                                    ctx.draw(&canvas::Points {
+                                        coords: points.as_slice(),
+                                        color: *color,
+                                    });
+                                }
+                            }
+                        }
+                    });
+                
+                f.render_widget(canvas, size);
+            }).is_err() {
+                set_tcl_result_string(interp, "Failed to draw canvas");
+                return TCL_ERROR as c_int;
+            }
+            TCL_OK as c_int
+        } else {
+            set_tcl_result_string(interp, "Terminal not initialized");
+            TCL_ERROR as c_int
+        }
     }
 }
 

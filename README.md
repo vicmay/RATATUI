@@ -9,6 +9,16 @@ A TCL package wrapper for the Rust TUI library [Ratatui](https://github.com/rata
 - TCL development libraries (tcl-dev or tcl-devel package)
 - pkg-config
 
+## Platform Support
+
+The library is **cross-platform** and can be built for:
+- ✅ **Linux** (`.so` extension)
+- ✅ **macOS** (`.dylib` extension)
+- ✅ **Windows** (`.dll` extension)
+- ✅ **BSD** (FreeBSD, OpenBSD, NetBSD - `.so` extension)
+
+All platforms use the same source code with conditional compilation for platform-specific optimizations.
+
 ## Building
 
 ```bash
@@ -19,7 +29,35 @@ Or manually:
 
 ```bash
 cargo build --release
+
+# Linux/BSD
 cp target/release/libratatuitcl.so .
+
+# macOS
+cp target/release/libratatuitcl.dylib .
+
+# Windows
+copy target\release\ratatuitcl.dll .
+```
+
+### Platform-Specific Notes
+
+**macOS:**
+```bash
+# Load in TCL
+load ./target/release/libratatuitcl.dylib
+```
+
+**Windows:**
+```tcl
+# Load in TCL (use forward slashes or escaped backslashes)
+load ./target/release/ratatuitcl.dll
+```
+
+**Linux/BSD:**
+```tcl
+# Load in TCL
+load ./target/release/libratatuitcl.so
 ```
 
 ## Installation
@@ -290,6 +328,78 @@ set dataset2 [list "Series 2" $data2]
 ratatui::chart [list $dataset1 $dataset2] "Multi-Series Chart"
 ```
 
+### `ratatui::canvas::create canvas_id x_min x_max y_min y_max`
+
+Creates a canvas with the specified coordinate bounds for drawing custom graphics.
+
+**Example:**
+```tcl
+# Create a canvas with bounds from -10 to 10 on both axes
+ratatui::canvas::create "mycanvas" -10.0 10.0 -10.0 10.0
+```
+
+### `ratatui::canvas::line canvas_id x1 y1 x2 y2 ?color?`
+
+Draws a line on the canvas from (x1, y1) to (x2, y2).
+
+**Example:**
+```tcl
+ratatui::canvas::line "mycanvas" -8.0 -8.0 8.0 8.0 "red"
+```
+
+### `ratatui::canvas::rectangle canvas_id x y width height ?color?`
+
+Draws a rectangle on the canvas at position (x, y) with the specified width and height.
+
+**Example:**
+```tcl
+ratatui::canvas::rectangle "mycanvas" -3.0 -2.0 6.0 4.0 "green"
+```
+
+### `ratatui::canvas::circle canvas_id x y radius ?color?`
+
+Draws a circle on the canvas centered at (x, y) with the specified radius.
+
+**Example:**
+```tcl
+ratatui::canvas::circle "mycanvas" 0.0 0.0 5.0 "blue"
+```
+
+### `ratatui::canvas::points canvas_id points_list ?color?`
+
+Draws a collection of points on the canvas. The points_list should be a list of {x y} coordinate pairs.
+
+**Example:**
+```tcl
+set points [list [list -7.0 0.0] [list -6.0 1.0] [list -5.0 0.0]]
+ratatui::canvas::points "mycanvas" $points "cyan"
+```
+
+### `ratatui::canvas::clear canvas_id`
+
+Clears all shapes from the canvas. Useful for animations.
+
+**Example:**
+```tcl
+ratatui::canvas::clear "mycanvas"
+```
+
+### `ratatui::canvas::render canvas_id ?title?`
+
+Renders the canvas with all its shapes to the terminal.
+
+**Example:**
+```tcl
+ratatui::canvas::render "mycanvas" "My Drawing"
+```
+
+#### Supported Colors
+
+All canvas drawing commands support the following color names:
+- black, red, green, yellow, blue, magenta, cyan, white
+- gray/grey, darkgray/darkgrey
+- lightred, lightgreen, lightyellow, lightblue, lightmagenta, lightcyan
+
 #### Key Names Returned
 
 The keyboard input commands return key names in the following format:
@@ -311,11 +421,12 @@ The following widgets are available in the ratatui TCL package:
 5. **Gauge** - Progress indicator (horizontal bar)
 6. **LineGauge** - Compact single-line progress indicator
 7. **BarChart** - Bar chart visualization
-8. **Chart** - Line chart with multiple datasets (NEW!)
+8. **Chart** - Line chart with multiple datasets
 9. **Sparkline** - Compact line chart for trends
 10. **Tabs** - Tab navigation widget
 11. **Scrollbar** - Scrollbar indicator
 12. **Layout** - Split terminal into multiple areas
+13. **Canvas** - Low-level drawing widget for custom graphics (NEW!)
 
 ## Input Handling
 
@@ -337,8 +448,11 @@ Several example scripts are provided in the `examples/` directory:
 - `examples/linegauge_example.tcl` - Line gauge example
 - `examples/custom_borders_example.tcl` - Custom borders demo
 - `examples/barchart_example.tcl` - Bar chart example
-- `examples/chart_example.tcl` - Line chart example (NEW!)
-- `examples/mouse_example.tcl` - Mouse input demo (NEW!)
+- `examples/chart_example.tcl` - Line chart example
+- `examples/canvas_example.tcl` - Canvas drawing demo (NEW!)
+- `examples/canvas_animation.tcl` - Animated canvas demo (NEW!)
+- `examples/canvas_plot.tcl` - Function plotting with canvas (NEW!)
+- `examples/mouse_example.tcl` - Mouse input demo
 - `examples/sparkline_example.tcl` - Sparkline example
 - `examples/tabs_example.tcl` - Tabs example
 - `examples/scrollbar_example.tcl` - Scrollbar example
